@@ -1,0 +1,743 @@
+--[[--
+Kindle Astro Frame -- Phase 1 skeleton (SPEC.md).
+
+Landscape photo frame / dashboard running entirely on the device.
+Phase 1 implements the home, photo and clock screens, screen switching,
+the button bar, minute updates, photo advance, location profile
+switching and settings persistence. Astronomy (Phase 2), weather
+(Phase 3) and the star chart (Phase 4) screens are placeholders that
+say so; they never show invented data.
+
+@module koplugin.AstroFrame
+--]]--
+
+local Blitbuffer = require("ffi/blitbuffer")
+local DataStorage = require("datastorage")
+local Device = require("device")
+local Font = require("ui/font")
+local Geom = require("ui/geometry")
+local ImageWidget = require("ui/widget/imagewidget")
+local InfoMessage = require("ui/widget/infomessage")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local LuaSettings = require("luasettings")
+local PluginShare = require("pluginshare")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local logger = require("logger")
+local _ = require("gettext")
+
+-- Internal modules must be required while main.lua loads: the plugin
+-- folder is only on package.path during that window.
+local Logic = require("logic")
+local Photos = require("photos")
+local Profiles = require("profiles")
+
+local Screen = Device.screen
+local VERSION = "0.1.0"
+
+local DEFAULTS = {
+    profile_id = "home",
+    screen = "home",
+    photo_interval = 600, -- seconds
+    photo_paused = false,
+    power_mode = "mains", -- "mains" (keep awake) or "battery" (allow sleep)
+    rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
+    autostart = false,
+    photo_dir = nil, -- nil = Photos.default_dir()
+}
+
+local BUTTONS = {
+    { id = "home", label = "ホーム" },
+    { id = "photo", label = "写真" },
+    { id = "clock", label = "時計" },
+    { id = "astro", label = "天文" },
+    { id = "weather", label = "天気" },
+    { id = "starchart", label = "星図" },
+    { id = "profile", label = "地点" },
+    { id = "close", label = "閉じる" },
+}
+
+local PLACEHOLDERS = {
+    astro = { title = "天文情報", body = "Phase 2で実装予定\n（月齢・薄明・惑星）" },
+    weather = { title = "天気", body = "Phase 3で実装予定\n（気象庁JSONを端末が直接取得）" },
+    starchart = { title = "星図", body = "Phase 4で実装予定\n（日本式星座線）" },
+}
+
+--------------------------------------------------------------------------
+-- Settings
+--------------------------------------------------------------------------
+
+local Settings = {}
+Settings.__index = Settings
+
+function Settings:new()
+    local o = {
+        store = LuaSettings:open(DataStorage:getSettingsDir() .. "/astroframe.lua"),
+        data = {},
+    }
+    setmetatable(o, self)
+    for k, v in pairs(DEFAULTS) do
+        local saved = o.store:readSetting(k)
+        o.data[k] = saved ~= nil and saved or v
+    end
+    return o
+end
+
+function Settings:get(key)
+    return self.data[key]
+end
+
+function Settings:set(key, value)
+    self.data[key] = value
+    self.store:saveSetting(key, value)
+    self.store:flush()
+end
+
+--------------------------------------------------------------------------
+-- Drawing helpers
+--------------------------------------------------------------------------
+
+local function draw_text(bb, text, x, y, size, bold, color)
+    local face = Font:getFace(bold and "tfont" or "cfont", size)
+    local w = TextWidget:new{
+        text = text,
+        face = face,
+        fgcolor = color or Blitbuffer.COLOR_BLACK,
+    }
+    local dimen = w:getSize()
+    w:paintTo(bb, x, y)
+    if w.free then w:free() end
+    return dimen
+end
+
+local function draw_text_centered(bb, text, cx, y, size, bold, color)
+    local face = Font:getFace(bold and "tfont" or "cfont", size)
+    local w = TextWidget:new{
+        text = text,
+        face = face,
+        fgcolor = color or Blitbuffer.COLOR_BLACK,
+    }
+    local dimen = w:getSize()
+    w:paintTo(bb, math.floor(cx - dimen.w / 2), y)
+    if w.free then w:free() end
+    return dimen
+end
+
+local function battery_text()
+    local ok, capacity, charging = pcall(function()
+        local powerd = Device:getPowerDevice()
+        return powerd:getCapacity(), powerd:isCharging()
+    end)
+    if not ok or capacity == nil then
+        return ""
+    end
+    return string.format("電池 %d%%%s", capacity, charging and "（充電中）" or "")
+end
+
+--------------------------------------------------------------------------
+-- Frame widget (full-screen dashboard)
+--------------------------------------------------------------------------
+
+local Frame = InputContainer:extend{
+    name = "astroframe_frame",
+    settings = nil,
+    on_close = nil,
+}
+
+function Frame:init()
+    self.dimen = Geom:new{
+        x = 0, y = 0,
+        w = Screen:getWidth(), h = Screen:getHeight(),
+    }
+    self.screen_id = self.settings:get("screen") or "home"
+    if not Logic.SCREEN_LABELS[self.screen_id] then
+        self.screen_id = "home"
+    end
+    self.photo_dir = self.settings:get("photo_dir") or Photos.default_dir()
+    self.playlist = Logic.Playlist:new(Photos.scan(self.photo_dir))
+    self.current_photo = self.playlist:next()
+    self.photo_widget = nil
+    self.photo_widget_path = nil
+    self.timers = {}
+    self.closed = false
+
+    self:registerTouchZones({
+        {
+            id = "astroframe_tap",
+            ges = "tap",
+            screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+            handler = function(ges) return self:onTap(ges) end,
+        },
+        {
+            id = "astroframe_hold",
+            ges = "hold",
+            screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+            handler = function(ges) return self:onHold(ges) end,
+        },
+        {
+            id = "astroframe_swipe",
+            ges = "swipe",
+            screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+            handler = function(ges) return self:onSwipe(ges) end,
+        },
+    })
+
+    self:_start_keep_awake()
+    self:_schedule_minute_tick()
+    self:_schedule_photo_tick()
+end
+
+-- Layout metrics, scaled from the 1448x1072 reference panel.
+function Frame:_layout()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    local scale = w / 1448
+    local bar_h = math.floor(96 * scale)
+    return {
+        w = w, h = h, scale = scale,
+        bar_h = bar_h,
+        content_h = h - bar_h,
+    }
+end
+
+function Frame:_profile()
+    return Profiles.get(self.settings:get("profile_id"))
+end
+
+--------------------------------------------------------------------------
+-- Keep-awake (mains mode). Balanced: everything set here is restored in
+-- _stop_keep_awake, which runs on close and on widget teardown.
+--------------------------------------------------------------------------
+
+function Frame:_start_keep_awake()
+    if self.settings:get("power_mode") ~= "mains" then
+        return
+    end
+    self._prev_pause_auto_suspend = PluginShare.pause_auto_suspend
+    self._prev_keepalive = PluginShare.keepalive
+    PluginShare.pause_auto_suspend = true
+    -- Tells the autosuspend plugin not to reset the Kindle t1 timeout,
+    -- which would crash powerd while preventScreenSaver is on.
+    PluginShare.keepalive = true
+    if Device:isKindle() then
+        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+    end
+    self._keep_awake = true
+end
+
+function Frame:_stop_keep_awake()
+    if not self._keep_awake then
+        return
+    end
+    self._keep_awake = false
+    PluginShare.pause_auto_suspend = self._prev_pause_auto_suspend
+    PluginShare.keepalive = self._prev_keepalive
+    if Device:isKindle() then
+        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+    end
+end
+
+--------------------------------------------------------------------------
+-- Timers
+--------------------------------------------------------------------------
+
+function Frame:_schedule(delay, fn)
+    local task
+    task = function()
+        self.timers[task] = nil
+        if not self.closed then
+            fn()
+        end
+    end
+    self.timers[task] = true
+    UIManager:scheduleIn(delay, task)
+    return task
+end
+
+function Frame:_cancel_timers()
+    for task in pairs(self.timers) do
+        UIManager:unschedule(task)
+    end
+    self.timers = {}
+end
+
+function Frame:_schedule_minute_tick()
+    self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
+        if self.screen_id == "home" or self.screen_id == "clock"
+            or self.screen_id == "photo" then
+            UIManager:setDirty(self, "ui")
+        end
+        self:_schedule_minute_tick()
+    end)
+end
+
+function Frame:_schedule_photo_tick()
+    local interval = self.settings:get("photo_interval") or 600
+    self:_schedule(interval, function()
+        if not self.settings:get("photo_paused")
+            and (self.screen_id == "home" or self.screen_id == "photo") then
+            self:advance_photo()
+        end
+        self:_schedule_photo_tick()
+    end)
+end
+
+function Frame:advance_photo()
+    local path = self.playlist:next()
+    if path ~= self.current_photo then
+        self.current_photo = path
+        UIManager:setDirty(self, "full")
+    end
+end
+
+--------------------------------------------------------------------------
+-- Input
+--------------------------------------------------------------------------
+
+function Frame:show_screen(id)
+    self.screen_id = id
+    self.settings:set("screen", id)
+    UIManager:setDirty(self, "full")
+end
+
+function Frame:onTap(ges)
+    local L = self:_layout()
+    local x, y = ges.pos.x, ges.pos.y
+    if y >= L.content_h then
+        local idx = Logic.button_at(x, L.w, #BUTTONS)
+        local button = idx and BUTTONS[idx]
+        if not button then return true end
+        if button.id == "close" then
+            self:close()
+        elseif button.id == "profile" then
+            local next_id = Profiles.next_id(self.settings:get("profile_id"))
+            self.settings:set("profile_id", next_id)
+            UIManager:setDirty(self, "full")
+        else
+            self:show_screen(button.id)
+        end
+        return true
+    end
+    if self.screen_id == "photo" or self.screen_id == "home" then
+        self:advance_photo()
+    end
+    return true
+end
+
+function Frame:onHold(ges)
+    local L = self:_layout()
+    if ges.pos.y < L.content_h
+        and (self.screen_id == "photo" or self.screen_id == "home") then
+        local paused = not self.settings:get("photo_paused")
+        self.settings:set("photo_paused", paused)
+        UIManager:setDirty(self, "ui")
+    end
+    return true
+end
+
+function Frame:onSwipe(ges)
+    if ges.direction == "west" then
+        self:show_screen(Logic.cycle_screen(self.screen_id, 1))
+    elseif ges.direction == "east" then
+        self:show_screen(Logic.cycle_screen(self.screen_id, -1))
+    end
+    return true
+end
+
+function Frame:close()
+    if self.closed then return end
+    self.closed = true
+    self:_cancel_timers()
+    self:_stop_keep_awake()
+    self:_free_photo_widget()
+    UIManager:close(self)
+    if self.on_close then
+        self.on_close()
+    end
+end
+
+function Frame:onCloseWidget()
+    -- Teardown path when KOReader closes us without going through close().
+    self.closed = true
+    self:_cancel_timers()
+    self:_stop_keep_awake()
+    self:_free_photo_widget()
+end
+
+function Frame:onResume()
+    -- After manual sleep, refresh the clock promptly.
+    UIManager:scheduleIn(1, function()
+        if not self.closed then
+            UIManager:setDirty(self, "full")
+        end
+    end)
+end
+
+--------------------------------------------------------------------------
+-- Painting
+--------------------------------------------------------------------------
+
+function Frame:_free_photo_widget()
+    if self.photo_widget and self.photo_widget.free then
+        self.photo_widget:free()
+    end
+    self.photo_widget = nil
+    self.photo_widget_path = nil
+    self.photo_widget_w = nil
+    self.photo_widget_h = nil
+end
+
+-- Paint the current photo into the given rect, cropped to fill.
+-- Returns false when there is no usable photo.
+function Frame:_paint_photo(bb, x, y, w, h)
+    if not self.current_photo then
+        return false
+    end
+    if self.photo_widget_path ~= self.current_photo
+        or self.photo_widget_w ~= w or self.photo_widget_h ~= h then
+        self:_free_photo_widget()
+        local ok, widget = pcall(function()
+            return ImageWidget:new{
+                file = self.current_photo,
+                width = w,
+                height = h,
+                scale_factor = 0,
+                crop_to_fit = true,
+            }
+        end)
+        if not ok or not widget then
+            logger.warn("astroframe: cannot load photo", self.current_photo)
+            return false
+        end
+        self.photo_widget = widget
+        self.photo_widget_path = self.current_photo
+        self.photo_widget_w = w
+        self.photo_widget_h = h
+    end
+    local ok = pcall(function()
+        self.photo_widget:paintTo(bb, x, y)
+    end)
+    if not ok then
+        logger.warn("astroframe: photo paint failed", self.current_photo)
+        self:_free_photo_widget()
+        return false
+    end
+    return true
+end
+
+function Frame:_paint_no_photo(bb, x, y, w, h, L)
+    bb:paintRect(x, y, w, h, Blitbuffer.COLOR_WHITE)
+    local cx = x + w / 2
+    local ty = y + math.floor(h / 2 - 90 * L.scale)
+    draw_text_centered(bb, "写真がありません", cx, ty, math.floor(44 * L.scale), true)
+    draw_text_centered(bb, "USB接続で次のフォルダへ写真を入れてください",
+        cx, ty + math.floor(70 * L.scale), math.floor(30 * L.scale))
+    draw_text_centered(bb, self.photo_dir,
+        cx, ty + math.floor(120 * L.scale), math.floor(26 * L.scale))
+end
+
+function Frame:_paint_home(bb, L)
+    local photo_w = math.floor(L.w * 2 / 3)
+    if not self:_paint_photo(bb, 0, 0, photo_w, L.content_h) then
+        self:_paint_no_photo(bb, 0, 0, photo_w, L.content_h, L)
+    end
+    -- Right column
+    local x = photo_w
+    local w = L.w - photo_w
+    bb:paintRect(x, 0, w, L.content_h, Blitbuffer.COLOR_WHITE)
+    bb:paintRect(x, 0, math.max(2, math.floor(3 * L.scale)), L.content_h,
+        Blitbuffer.COLOR_BLACK)
+    local cx = x + w / 2
+    local t = os.date("*t")
+    local y = math.floor(56 * L.scale)
+    local d = draw_text_centered(bb, Logic.format_time(t), cx, y,
+        math.floor(120 * L.scale), true)
+    y = y + d.h + math.floor(16 * L.scale)
+    d = draw_text_centered(bb, Logic.format_date_ja(t), cx, y,
+        math.floor(36 * L.scale))
+    y = y + d.h + math.floor(40 * L.scale)
+    bb:paintRect(x + math.floor(32 * L.scale), y,
+        w - math.floor(64 * L.scale), math.max(2, math.floor(3 * L.scale)),
+        Blitbuffer.COLOR_BLACK)
+    y = y + math.floor(36 * L.scale)
+    d = draw_text_centered(bb, self:_profile().label, cx, y,
+        math.floor(40 * L.scale), true)
+    y = y + d.h + math.floor(28 * L.scale)
+    draw_text_centered(bb, "月齢・天気はPhase 2/3で表示", cx, y,
+        math.floor(28 * L.scale))
+    y = y + math.floor(64 * L.scale)
+    draw_text_centered(bb,
+        string.format("写真 %d枚%s", self.playlist:count(),
+            self.settings:get("photo_paused") and "（送り停止中）" or ""),
+        cx, y, math.floor(28 * L.scale))
+end
+
+function Frame:_paint_photo_screen(bb, L)
+    if not self:_paint_photo(bb, 0, 0, L.w, L.content_h) then
+        self:_paint_no_photo(bb, 0, 0, L.w, L.content_h, L)
+        return
+    end
+    -- Small overlay: date/time on a white strip at the bottom.
+    local strip_h = math.floor(56 * L.scale)
+    bb:paintRect(0, L.content_h - strip_h, L.w, strip_h, Blitbuffer.COLOR_WHITE)
+    local t = os.date("*t")
+    draw_text(bb,
+        string.format("%s  %s", Logic.format_date_ja(t), Logic.format_time(t)),
+        math.floor(24 * L.scale), L.content_h - strip_h + math.floor(10 * L.scale),
+        math.floor(32 * L.scale))
+end
+
+function Frame:_paint_clock(bb, L)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local t = os.date("*t")
+    local cx = L.w / 2
+    local y = math.floor(L.content_h * 0.28)
+    local d = draw_text_centered(bb, Logic.format_time(t), cx, y,
+        math.floor(300 * L.scale), true)
+    y = y + d.h + math.floor(40 * L.scale)
+    draw_text_centered(bb, Logic.format_date_ja(t), cx, y,
+        math.floor(56 * L.scale))
+    y = y + math.floor(110 * L.scale)
+    draw_text_centered(bb, self:_profile().label, cx, y,
+        math.floor(40 * L.scale))
+end
+
+function Frame:_paint_placeholder(bb, L, ph)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local cx = L.w / 2
+    local y = math.floor(L.content_h * 0.32)
+    local d = draw_text_centered(bb, ph.title, cx, y,
+        math.floor(72 * L.scale), true)
+    y = y + d.h + math.floor(48 * L.scale)
+    for line in ph.body:gmatch("[^\n]+") do
+        d = draw_text_centered(bb, line, cx, y, math.floor(36 * L.scale))
+        y = y + d.h + math.floor(16 * L.scale)
+    end
+end
+
+function Frame:_paint_button_bar(bb, L)
+    local y = L.content_h
+    bb:paintRect(0, y, L.w, L.bar_h, Blitbuffer.COLOR_WHITE)
+    bb:paintRect(0, y, L.w, math.max(2, math.floor(3 * L.scale)),
+        Blitbuffer.COLOR_BLACK)
+    local bw = L.w / #BUTTONS
+    for i, button in ipairs(BUTTONS) do
+        local bx = math.floor((i - 1) * bw)
+        local active = button.id == self.screen_id
+        if active then
+            bb:paintRect(bx, y, math.ceil(bw), L.bar_h, Blitbuffer.COLOR_BLACK)
+        end
+        if i > 1 then
+            bb:paintRect(bx, y, math.max(1, math.floor(2 * L.scale)), L.bar_h,
+                active and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK)
+        end
+        local label = button.label
+        if button.id == "profile" then
+            label = self:_profile().label
+        end
+        draw_text_centered(bb, label, bx + bw / 2,
+            y + math.floor(18 * L.scale), math.floor(38 * L.scale), true,
+            active and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK)
+    end
+    -- Status line, top-right corner of the content area.
+    local status = battery_text()
+    if status ~= "" then
+        local face = Font:getFace("cfont", math.floor(24 * L.scale))
+        local w = TextWidget:new{ text = status, face = face }
+        local dimen = w:getSize()
+        bb:paintRect(L.w - dimen.w - math.floor(20 * L.scale), 0,
+            dimen.w + math.floor(20 * L.scale), dimen.h + math.floor(12 * L.scale),
+            Blitbuffer.COLOR_WHITE)
+        w:paintTo(bb, L.w - dimen.w - math.floor(10 * L.scale),
+            math.floor(6 * L.scale))
+        if w.free then w:free() end
+    end
+end
+
+function Frame:paintTo(bb, x, y)
+    -- An exception here would take down all of KOReader; never let it out.
+    local ok, err = pcall(function()
+        local L = self:_layout()
+        self.dimen.w, self.dimen.h = L.w, L.h
+        if self.screen_id == "home" then
+            self:_paint_home(bb, L)
+        elseif self.screen_id == "photo" then
+            self:_paint_photo_screen(bb, L)
+        elseif self.screen_id == "clock" then
+            self:_paint_clock(bb, L)
+        else
+            self:_paint_placeholder(bb, L, PLACEHOLDERS[self.screen_id])
+        end
+        self:_paint_button_bar(bb, L)
+    end)
+    if not ok then
+        logger.err("astroframe: paint failed:", err)
+        pcall(function()
+            local L = self:_layout()
+            bb:paintRect(0, 0, L.w, L.h, Blitbuffer.COLOR_WHITE)
+            draw_text_centered(bb, "astroframe: 描画エラー", L.w / 2,
+                math.floor(L.h / 2 - 60 * L.scale), math.floor(44 * L.scale), true)
+            draw_text_centered(bb, tostring(err), L.w / 2,
+                math.floor(L.h / 2), math.floor(26 * L.scale))
+            draw_text_centered(bb, "電源ボタン長押しではなく、KOReaderを再起動してください",
+                L.w / 2, math.floor(L.h / 2 + 60 * L.scale),
+                math.floor(26 * L.scale))
+        end)
+    end
+end
+
+--------------------------------------------------------------------------
+-- Plugin
+--------------------------------------------------------------------------
+
+local AstroFrame = WidgetContainer:extend{
+    name = "astroframe",
+    is_doc_only = false,
+}
+
+function AstroFrame:init()
+    self.settings = Settings:new()
+    if self.ui and self.ui.menu then
+        self.ui.menu:registerToMainMenu(self)
+    end
+    -- Autostart only from the file manager instance, not while reading.
+    if self.settings:get("autostart") and self.ui and not self.ui.document then
+        UIManager:scheduleIn(1, function()
+            self:open_frame()
+        end)
+    end
+end
+
+function AstroFrame:_landscape_mode()
+    if self.settings:get("rotation") == "counter" then
+        return Screen.DEVICE_ROTATED_COUNTER_CLOCKWISE
+    end
+    return Screen.DEVICE_ROTATED_CLOCKWISE
+end
+
+function AstroFrame:open_frame()
+    if self.frame and not self.frame.closed then
+        return
+    end
+    self._orig_rotation = Screen:getRotationMode()
+    local mode = self:_landscape_mode()
+    if Screen:getRotationMode() ~= mode then
+        Screen:setRotationMode(mode)
+    end
+    local frame = Frame:new{
+        settings = self.settings,
+        on_close = function()
+            if self._orig_rotation ~= nil
+                and Screen:getRotationMode() ~= self._orig_rotation then
+                Screen:setRotationMode(self._orig_rotation)
+            end
+            self._orig_rotation = nil
+            self.frame = nil
+            UIManager:setDirty("all", "full")
+        end,
+    }
+    self.frame = frame
+    UIManager:show(frame, "full")
+end
+
+function AstroFrame:_info_text()
+    local dir = self.settings:get("photo_dir") or Photos.default_dir()
+    local count = #Photos.scan(dir)
+    return table.concat({
+        "Kindle Astro Frame " .. VERSION .. "（Phase 1）",
+        "",
+        "画面: " .. Screen:getWidth() .. "x" .. Screen:getHeight(),
+        "回転モード: " .. tostring(Screen:getRotationMode()),
+        "地点: " .. Profiles.get(self.settings:get("profile_id")).label,
+        "電源モード: " .. (self.settings:get("power_mode") == "mains"
+            and "常時給電（スリープ抑止）" or "電池（スリープ許可）"),
+        "写真フォルダ: " .. dir,
+        "写真: " .. count .. "枚",
+        "",
+        "天文・天気・星図はPhase 2〜4で実装予定。",
+    }, "\n")
+end
+
+function AstroFrame:addToMainMenu(menu_items)
+    local settings = self.settings
+    menu_items.astroframe = {
+        text = _("星空フォトフレーム"),
+        sorting_hint = "more_tools",
+        sub_item_table = {
+            {
+                text = _("開く"),
+                callback = function() self:open_frame() end,
+            },
+            {
+                text_func = function()
+                    return _("地点: ") .. Profiles.get(settings:get("profile_id")).label
+                end,
+                callback = function(touchmenu_instance)
+                    settings:set("profile_id",
+                        Profiles.next_id(settings:get("profile_id")))
+                    touchmenu_instance:updateItems()
+                end,
+                keep_menu_open = true,
+            },
+            {
+                text_func = function()
+                    return _("電源モード: ") .. (settings:get("power_mode") == "mains"
+                        and _("常時給電") or _("電池"))
+                end,
+                callback = function(touchmenu_instance)
+                    settings:set("power_mode",
+                        settings:get("power_mode") == "mains" and "battery" or "mains")
+                    touchmenu_instance:updateItems()
+                end,
+                keep_menu_open = true,
+            },
+            {
+                text_func = function()
+                    return _("横置きの向き: ") .. (settings:get("rotation") == "clockwise"
+                        and _("時計回り") or _("反時計回り"))
+                end,
+                callback = function(touchmenu_instance)
+                    settings:set("rotation",
+                        settings:get("rotation") == "clockwise" and "counter" or "clockwise")
+                    touchmenu_instance:updateItems()
+                end,
+                keep_menu_open = true,
+            },
+            {
+                text_func = function()
+                    return string.format(_("写真の送り間隔: %d分"),
+                        math.floor((settings:get("photo_interval") or 600) / 60))
+                end,
+                callback = function(touchmenu_instance)
+                    local choices = { 300, 600, 900, 1800 }
+                    local cur = settings:get("photo_interval") or 600
+                    local nxt = choices[1]
+                    for i, v in ipairs(choices) do
+                        if v == cur then
+                            nxt = choices[i % #choices + 1]
+                            break
+                        end
+                    end
+                    settings:set("photo_interval", nxt)
+                    touchmenu_instance:updateItems()
+                end,
+                keep_menu_open = true,
+            },
+            {
+                text = _("KOReader起動時に自動で開く"),
+                checked_func = function() return settings:get("autostart") end,
+                callback = function()
+                    settings:set("autostart", not settings:get("autostart"))
+                end,
+            },
+            {
+                text = _("情報"),
+                callback = function()
+                    UIManager:show(InfoMessage:new{ text = self:_info_text() })
+                end,
+            },
+        },
+    }
+end
+
+return AstroFrame

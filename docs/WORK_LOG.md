@@ -1,0 +1,15 @@
+# 作業ログ
+
+## 2026-12-15：仕様策定とPhase 1骨格実装
+
+- 端末完結型KOReaderプラグインとして構築することを決定した。写真は端末内蔵、基本はUSB常時給電で電池駆動モードも実装、プラグイン名は `astroframe.koplugin` で非公開検証後に公開予定、星座線は日本式（藤井結び）とする。
+- 仕様書v0.2（`SPEC.md`）を作成した。画面はホーム・写真・時計・天文情報・天気・星図の6画面、地点プロファイルは海南市／紀美野町、天文計算はAstro_Observing_MCPの `Astronomy.php` をLuaへ移植、天気は気象庁JSONを端末が直接取得する。
+- Phase 1骨格を実装した。
+  - `astroframe.koplugin/main.lua`：メニュー登録、横置き回転と復帰、ホーム・写真・時計画面、天文・天気・星図のプレースホルダー、ボタン帯、タップ／長押し／スワイプ、毎分タイマー、写真送りタイマー、地点切り替え、設定保存、常時給電モードのスリープ抑止と解除、描画例外の保護。
+  - `astroframe.koplugin/logic.lua`：KOReader非依存の純粋ロジック（画面遷移、写真プレイリスト、ボタン判定、日時整形）。
+  - `astroframe.koplugin/photos.lua`：写真フォルダ走査。既定は `documents/astroframe/photos/`。
+  - `astroframe.koplugin/profiles.lua`：地点プロファイル。自宅座標は市町村水準の概略値。
+  - `tests/run_tests.lua`：ホスト側Luaでの単体テスト。
+- 実機未検証。Phase 0の実機情報固定（ファームウェア版、KOReader版、OTA遮断状態、時計のずれ）と、INSTALL.mdの実機確認項目が残っている。
+- KOReader APIの確認は本家リポジトリの現行ソースで行った（hello／autosuspend／keepaliveプラグイン、InputContainer、ImageWidget）。端末のKOReader版が古い場合はAPI差異があり得るため、Phase 0で版を固定する。
+- ホスト側検証：全Luaファイルの構文確認（luac5.1）、単体テスト1524件合格、KOReaderモジュールをスタブ化したモック起動テスト32件合格。構文確認で `pcall(ImageWidget:new, ...)` の誤りを1件検出して修正した。

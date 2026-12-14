@@ -1,0 +1,244 @@
+-- Mock smoke test: loads main.lua with stubbed KOReader modules and
+-- exercises open -> paint -> tap -> close. This catches runtime errors
+-- in our own code paths; it does not verify real KOReader API details.
+-- Run from the repository root:  lua5.1 tests/mock_smoke.lua
+
+package.path = "astroframe.koplugin/?.lua;" .. package.path
+
+local failures = 0
+local function check(name, cond)
+    if cond then
+        print("ok   " .. name)
+    else
+        failures = failures + 1
+        print("FAIL " .. name)
+    end
+end
+
+-- Record lipc calls instead of executing them on the host.
+local executed = {}
+os.execute = function(cmd)
+    table.insert(executed, cmd)
+    return 0
+end
+
+local function make_class()
+    local class = {}
+    class.__index = class
+    function class:extend(o)
+        o = o or {}
+        setmetatable(o, { __index = self })
+        o.__index = o
+        return o
+    end
+    function class:new(o)
+        o = o or {}
+        setmetatable(o, { __index = self })
+        if o.init then o:init() end
+        return o
+    end
+    return class
+end
+
+local screen = {
+    _w = 1072, _h = 1448, _rotation = 0,
+    DEVICE_ROTATED_UPRIGHT = 0,
+    DEVICE_ROTATED_CLOCKWISE = 1,
+    DEVICE_ROTATED_UPSIDE_DOWN = 2,
+    DEVICE_ROTATED_COUNTER_CLOCKWISE = 3,
+}
+function screen:getWidth() return self._w end
+function screen:getHeight() return self._h end
+function screen:getRotationMode() return self._rotation end
+function screen:setRotationMode(mode)
+    self._rotation = mode
+    if mode == 1 or mode == 3 then
+        self._w, self._h = 1448, 1072
+    else
+        self._w, self._h = 1072, 1448
+    end
+end
+
+local plugin_share = {}
+local ui_manager = { shown = {}, scheduled = {} }
+function ui_manager:show(w) table.insert(self.shown, w) end
+function ui_manager:close(w) self.closed = w end
+function ui_manager:setDirty() end
+function ui_manager:scheduleIn(delay, fn)
+    table.insert(self.scheduled, { delay = delay, fn = fn })
+end
+function ui_manager:unschedule() end
+
+local settings_store = {}
+package.preload["ffi/blitbuffer"] = function()
+    return { COLOR_BLACK = "black", COLOR_WHITE = "white" }
+end
+package.preload["datastorage"] = function()
+    return {
+        getSettingsDir = function() return "/tmp/astroframe_settings" end,
+        getDataDir = function() return "/mnt/us/koreader" end,
+    }
+end
+package.preload["device"] = function()
+    return {
+        screen = screen,
+        isKindle = function() return true end,
+        getPowerDevice = function()
+            return {
+                getCapacity = function() return 87 end,
+                isCharging = function() return true end,
+            }
+        end,
+    }
+end
+package.preload["ui/font"] = function()
+    return { getFace = function(_, _, size) return { size = size } end }
+end
+package.preload["ui/geometry"] = function()
+    local Geom = make_class()
+    return Geom
+end
+package.preload["ui/widget/imagewidget"] = function()
+    local W = make_class()
+    function W:paintTo() self.painted = true end
+    function W:free() self.freed = true end
+    function W:getSize() return { w = self.width, h = self.height } end
+    return W
+end
+package.preload["ui/widget/infomessage"] = function()
+    return make_class()
+end
+package.preload["ui/widget/container/inputcontainer"] = function()
+    local C = make_class()
+    function C:registerTouchZones(zones) self.zones = zones end
+    return C
+end
+package.preload["ui/widget/container/widgetcontainer"] = function()
+    return make_class()
+end
+package.preload["luasettings"] = function()
+    return {
+        open = function()
+            return {
+                readSetting = function(_, k) return settings_store[k] end,
+                saveSetting = function(_, k, v) settings_store[k] = v end,
+                flush = function() end,
+            }
+        end,
+    }
+end
+package.preload["pluginshare"] = function() return plugin_share end
+package.preload["ui/widget/textwidget"] = function()
+    local W = make_class()
+    function W:getSize()
+        -- Rough stand-in: width proportional to byte length and face size.
+        return { w = #self.text * self.face.size / 3, h = self.face.size }
+    end
+    function W:paintTo() end
+    function W:free() end
+    return W
+end
+package.preload["ui/uimanager"] = function() return ui_manager end
+package.preload["logger"] = function()
+    return {
+        info = function() end, warn = function() end,
+        err = function(...) print("logger.err", ...) end,
+        dbg = function() end,
+    }
+end
+package.preload["gettext"] = function()
+    return function(s) return s end
+end
+package.preload["libs/libkoreader-lfs"] = function()
+    local files = { "b.jpg", "a.png", "note.txt", "c.jpeg" }
+    return {
+        dir = function()
+            local i = 0
+            return function()
+                i = i + 1
+                return files[i]
+            end
+        end,
+        attributes = function() return { mode = "file" } end,
+    }
+end
+
+local AstroFrame = dofile("astroframe.koplugin/main.lua")
+check("plugin loads", type(AstroFrame) == "table")
+
+local plugin = AstroFrame:new{
+    ui = {
+        document = nil,
+        menu = { registerToMainMenu = function() end },
+    },
+}
+check("plugin init", plugin.settings ~= nil)
+check("default profile is home", plugin.settings:get("profile_id") == "home")
+
+plugin:open_frame()
+local frame = plugin.frame
+check("frame opened", frame ~= nil)
+check("rotation set to landscape", screen:getRotationMode() == 1)
+check("screen is 1448x1072", screen:getWidth() == 1448 and screen:getHeight() == 1072)
+check("keepalive set", plugin_share.keepalive == true)
+check("pause_auto_suspend set", plugin_share.pause_auto_suspend == true)
+check("lipc preventScreenSaver on",
+    executed[#executed] == "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+check("photos scanned (3 images)", frame.playlist:count() == 3)
+check("current photo chosen", frame.current_photo ~= nil)
+
+local bb = { rects = 0 }
+function bb:paintRect() self.rects = self.rects + 1 end
+
+for _, id in ipairs({ "home", "photo", "clock", "astro", "weather", "starchart" }) do
+    frame:show_screen(id)
+    frame:paintTo(bb, 0, 0)
+    check("paint " .. id, frame.screen_id == id)
+end
+check("paint drew rects", bb.rects > 0)
+
+-- Tap the profile button (7th of 8) in the button bar.
+local L = frame:_layout()
+frame:show_screen("home")
+frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
+check("profile toggled to work", plugin.settings:get("profile_id") == "work")
+
+-- Tap content area advances the photo.
+local before = frame.current_photo
+frame:onTap({ pos = { x = 100, y = 100 } })
+check("tap advances photo", frame.current_photo ~= before)
+
+-- Hold toggles photo pause.
+frame:onHold({ pos = { x = 100, y = 100 } })
+check("hold pauses photo advance", plugin.settings:get("photo_paused") == true)
+frame:onHold({ pos = { x = 100, y = 100 } })
+check("hold resumes photo advance", plugin.settings:get("photo_paused") == false)
+
+-- Swipe cycles screens.
+frame:onSwipe({ direction = "west" })
+check("swipe west to photo", frame.screen_id == "photo")
+frame:onSwipe({ direction = "east" })
+check("swipe east back home", frame.screen_id == "home")
+
+-- Tap close button (8th of 8).
+frame:onTap({ pos = { x = math.floor(1448 * 7.5 / 8), y = L.content_h + 10 } })
+check("frame closed", frame.closed == true)
+check("rotation restored", screen:getRotationMode() == 0)
+check("keepalive restored", plugin_share.keepalive == nil)
+check("pause_auto_suspend restored", plugin_share.pause_auto_suspend == nil)
+check("lipc preventScreenSaver off",
+    executed[#executed] == "lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+check("settings persisted profile", settings_store.profile_id == "work")
+
+-- Menu construction does not error.
+local menu_items = {}
+plugin:addToMainMenu(menu_items)
+check("menu built", menu_items.astroframe ~= nil
+    and #menu_items.astroframe.sub_item_table == 7)
+check("info text builds", plugin:_info_text():find("Phase 1") ~= nil)
+
+if failures > 0 then
+    print(string.format("%d failure(s)", failures))
+    os.exit(1)
+end
+print("all mock smoke tests passed")

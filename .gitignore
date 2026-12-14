@@ -1,0 +1,6 @@
+# Local device copies and test photos must never be committed.
+photos/
+*.jpg
+*.jpeg
+*.png
+crash.log
