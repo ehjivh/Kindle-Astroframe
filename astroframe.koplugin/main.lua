@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.17.1"
+local VERSION = "0.17.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1774,13 +1774,16 @@ function Frame:_paint_weather(bb, L)
         for _, warning in ipairs(weather.warnings) do
             names[#names + 1] = warning.name
         end
-        bb:paintRect(margin, y, L.w - margin * 2, math.floor(52 * L.scale),
-            T.fg)
-        draw_text_fit(bb, profile.municipality .. "："
-            .. table.concat(names, "・"), L.w / 2,
-            y + math.floor(10 * L.scale), L.w - margin * 2 - 24,
-            math.floor(21 * L.scale), true, T.bg)
-        y = y + math.floor(72 * L.scale)
+        local band_h = math.floor(60 * L.scale)
+        bb:paintRect(margin, y, L.w - margin * 2, band_h, T.fg)
+        local warn_text = profile.municipality .. "："
+            .. table.concat(names, "・")
+        local warn_size = math.floor(21 * L.scale)
+        local warn_h = text_width(warn_text, warn_size, true).h
+        draw_text_fit(bb, warn_text, L.w / 2,
+            y + math.floor((band_h - warn_h) / 2),
+            L.w - margin * 2 - 24, warn_size, true, T.bg)
+        y = y + band_h + math.floor(20 * L.scale)
     end
 
     local forecast = weather.forecast
@@ -2069,7 +2072,7 @@ function Frame:_paint_ecliptic(bb, L)
 
     for pi, panel in ipairs(panels) do
         local top = nav_h + gap + (pi - 1) * (panel_h + gap)
-        local header_h = math.floor(46 * L.scale)
+        local header_h = math.floor(54 * L.scale)
         local az_h = math.floor(40 * L.scale)
         local plot_x = margin
         local plot_w = L.w - margin - math.floor(28 * L.scale)
@@ -2082,17 +2085,18 @@ function Frame:_paint_ecliptic(bb, L)
         local center_az = sun_h.azimuth
         local ts = Astronomy.jd_to_unix(jd)
 
-        -- Header bar
-        bb:paintRect(0, top, L.w, header_h, T.fg)
+        -- Header: text with a separator line (no filled bar).
+        local title_size = math.floor(22 * L.scale)
+        local th = text_width(panel.title, title_size, true).h
         draw_text(bb, panel.title, math.floor(28 * L.scale),
-            top + math.floor(6 * L.scale),
-            math.floor(22 * L.scale), true, T.bg)
+            top + math.floor((header_h - th) / 2), title_size, true, T.fg)
         local right = string.format("%s  中心方位 %.0f°  %s",
             os.date("%m/%d %H:%M", ts), center_az, profile.label)
-        local rw = text_width(right, math.floor(18 * L.scale), false)
+        local right_size = math.floor(18 * L.scale)
+        local rw = text_width(right, right_size, false)
         draw_text(bb, right, L.w - rw.w - math.floor(28 * L.scale),
-            top + math.floor(9 * L.scale),
-            math.floor(18 * L.scale), false, T.bg)
+            top + math.floor((header_h - rw.h) / 2), right_size, false, T.sub)
+        bb:paintRect(0, top + header_h - 2, L.w, 2, T.fg)
 
         local function project(ra, dec)
             local h = Astronomy.equatorial_to_horizontal(
