@@ -16,9 +16,10 @@ local IMAGE_EXT = {
 }
 
 -- Default: <kindle root>/documents/astroframe/photos/
--- DataStorage:getDataDir() is <kindle root>/koreader on Kindle.
+-- getFullDataDir() is <kindle root>/koreader on Kindle (getDataDir()
+-- can be relative, which broke this on a real PW3, 2026-12-16).
 function Photos.default_dir()
-    local data_dir = DataStorage:getDataDir()
+    local data_dir = DataStorage:getFullDataDir()
     local root = data_dir:gsub("/koreader$", "")
     return root .. "/documents/astroframe/photos"
 end

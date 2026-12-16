@@ -19,3 +19,9 @@
 - PW3へのTailscale導入を検討した。カーネルにTUNがないためuserspace-networkingモードとなり、使えるのはinbound（Tailscale SSH、Taildrop）中心である。
 - KOReaderプラグイン版（victoria-riley-barnett/koreader-tailscale、コミット `952f0ca`、無改変）を本命とし、KUAL拡張版（mitanshu7/tailscale_kual、コミット `b0dcfea`、hostname固定とTaildrop引数展開の修正入り）を代替として、`third_party/` へ同梱した。比較は `docs/TAILSCALE.md` にある。
 - どちらも実機導入は未実施である。プラグイン版はPW3での動作報告が確認できていない。
+
+## 2026-12-16：実機初回起動とTailscale導入失敗
+
+- 実機（PW3、KOReader v2026.07.1、2026-12-14導入）のcrash.logを確認した。astroframeとtailscale.kopluginはどちらも読み込まれ、astroframeは起動した。
+- astroframeの不具合1件：写真フォルダが `./documents/astroframe/photos` と相対パスで解決され読めなかった。`DataStorage:getDataDir()` が相対値を返すためであり、`getFullDataDir()` へ変更した（v0.1.1）。あわせて `_meta.lua` の非推奨 `name` フィールドを削除した。
+- koreader-tailscaleのバイナリ導入（Install/Update Tailscale）は実機で失敗した。crash.logには導入スクリプトの出力が残らず、失敗箇所は未特定である。回避策として、プラグインがピン留めする1.106.4 arm版をPC側で取得し、SHA-256がピン値 `6ecc5b5f...` と一致することを確認したうえで、バイナリ2点をUSB配置する手動導入パッケージを用意した。
