@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.18.2"
+local VERSION = "0.19.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -620,6 +620,21 @@ function Frame:onTap(ges)
         end
         return true
     end
+    if self.screen_id == "astro" then
+        if self._astro_page == 2 then
+            if y < math.floor(52 * L.scale) and x < L.w / 2 then
+                self._astro_page = 1
+                UIManager:setDirty(self, "full")
+            end
+            return true
+        end
+        if y < math.floor(110 * L.scale) and x > L.w * 0.78 then
+            self._astro_page = 2
+            UIManager:setDirty(self, "full")
+            return true
+        end
+        return true
+    end
     if self.screen_id == "calendar" then
         if self._cal_day then
             self._cal_day = nil
@@ -726,6 +741,11 @@ function Frame:onSwipe(ges)
         return self:_take_screenshot()
     end
     if ges.direction == "west" then
+        if self.screen_id == "astro" and self._astro_page ~= 2 then
+            self._astro_page = 2
+            UIManager:setDirty(self, "full")
+            return true
+        end
         if self.screen_id == "starchart"
             and (self._star_page or 1) < 3 then
             self._star_page = (self._star_page or 1) + 1
@@ -734,6 +754,11 @@ function Frame:onSwipe(ges)
             self:show_screen(Logic.cycle_screen(self.screen_id, 1))
         end
     elseif ges.direction == "east" then
+        if self.screen_id == "astro" and self._astro_page == 2 then
+            self._astro_page = 1
+            UIManager:setDirty(self, "full")
+            return true
+        end
         if self.screen_id == "starchart"
             and (self._star_page or 1) > 1 then
             self._star_page = self._star_page - 1
@@ -1557,6 +1582,53 @@ function Frame:_paint_clock(bb, L)
         math.floor(13 * L.scale), false, T.faint)
 end
 
+-- Astro page 2: observing cheat sheet for the current season.
+function Frame:_paint_cheatsheet(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local margin = math.floor(56 * L.scale)
+    draw_text(bb, "‹ 天文情報", math.floor(28 * L.scale),
+        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+    local month = os.date("*t").month
+    local season = Logic.CHEATSHEET[Logic.season_for_month(month)]
+    draw_text_fit(bb, season.label .. "の観望天体　2/2", L.w / 2,
+        math.floor(10 * L.scale), math.floor(500 * L.scale),
+        math.floor(20 * L.scale), true, T.fg)
+    local y = math.floor(64 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
+    y = y + math.floor(16 * L.scale)
+    local col_name = margin
+    local col_type = margin + math.floor(430 * L.scale)
+    local col_dist = margin + math.floor(640 * L.scale)
+    local col_note = margin + math.floor(850 * L.scale)
+    local function header(x, text)
+        draw_text(bb, text, x, y, math.floor(15 * L.scale), false, T.sub)
+    end
+    header(col_name, "天体")
+    header(col_type, "種類")
+    header(col_dist, "距離（光年）")
+    header(col_note, "備考")
+    y = y + math.floor(44 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 1, T.line)
+    local avail = L.content_h - y - math.floor(30 * L.scale)
+    local row_h = math.floor(avail / #season.items)
+    for _, item in ipairs(season.items) do
+        local ty = y + math.floor((row_h - 30 * L.scale) / 2)
+        draw_text(bb, item[1], col_name, ty,
+            math.floor(18 * L.scale), true, T.fg)
+        draw_text(bb, item[2], col_type, ty,
+            math.floor(16 * L.scale), false, T.sub)
+        draw_text(bb, item[3], col_dist, ty,
+            math.floor(16 * L.scale), false, T.fg)
+        draw_text_fit(bb, item[4],
+            col_note + (L.w - margin - col_note) / 2, ty,
+            L.w - margin - col_note, math.floor(15 * L.scale),
+            false, T.sub)
+        y = y + row_h
+        bb:paintRect(margin, y, L.w - margin * 2, 1, T.line)
+    end
+end
+
 function Frame:_paint_astro(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
@@ -1578,6 +1650,10 @@ function Frame:_paint_astro(bb, L)
         now_t.year, now_t.month, now_t.day,
         weekdays[now_t.wday], profile.label),
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
+    local link = "観望天体 ›"
+    local lw = text_width(link, math.floor(18 * L.scale), true)
+    draw_text(bb, link, L.w - margin - lw.w,
+        y + math.floor(8 * L.scale), math.floor(18 * L.scale), true, T.fg)
     y = y + d.h + math.floor(18 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
     y = y + math.floor(26 * L.scale)
@@ -3034,7 +3110,11 @@ function Frame:paintTo(bb, x, y)
         elseif self.screen_id == "clock" then
             self:_paint_clock(bb, L)
         elseif self.screen_id == "astro" then
-            self:_paint_astro(bb, L)
+            if self._astro_page == 2 then
+                self:_paint_cheatsheet(bb, L)
+            else
+                self:_paint_astro(bb, L)
+            end
         elseif self.screen_id == "weather" then
             self:_paint_weather(bb, L)
         elseif self.screen_id == "starchart" then
