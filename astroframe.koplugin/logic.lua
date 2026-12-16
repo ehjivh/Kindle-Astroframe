@@ -50,10 +50,46 @@ function Logic.cycle_screen(current, dir)
     for i, id in ipairs(Logic.SCREENS) do
         if id == current then
             local j = (i - 1 + dir) % n + 1
-            return Logic.SCREENS[j]
+            -- Default screen by time of day (SPEC 4.7). dusk_ts is today's
+-- astronomical dusk as a Unix timestamp, or nil if unknown.
+--   06-09 weather, 09-17 home, 17-dusk home, dusk-23 starchart,
+--   23-06 clock.
+function Logic.auto_screen(hour, now_ts, dusk_ts)
+    if hour >= 6 and hour < 9 then
+        return "weather"
+    elseif hour >= 9 and hour < 17 then
+        return "home"
+    elseif hour >= 17 and hour < 23 then
+        if dusk_ts and now_ts < dusk_ts then
+            return "home"
+        end
+        return "starchart"
+    end
+    return "clock"
+end
+
+return Logic.SCREENS[j]
         end
     end
-    return Logic.SCREENS[1]
+    -- Default screen by time of day (SPEC 4.7). dusk_ts is today's
+-- astronomical dusk as a Unix timestamp, or nil if unknown.
+--   06-09 weather, 09-17 home, 17-dusk home, dusk-23 starchart,
+--   23-06 clock.
+function Logic.auto_screen(hour, now_ts, dusk_ts)
+    if hour >= 6 and hour < 9 then
+        return "weather"
+    elseif hour >= 9 and hour < 17 then
+        return "home"
+    elseif hour >= 17 and hour < 23 then
+        if dusk_ts and now_ts < dusk_ts then
+            return "home"
+        end
+        return "starchart"
+    end
+    return "clock"
+end
+
+return Logic.SCREENS[1]
 end
 
 -- Fisher-Yates shuffle of a copy of `list`. `rand(n)` must return an
@@ -191,4 +227,23 @@ function Playlist:peek()
     return self.current
 end
 
+-- Default screen by time of day (SPEC 4.7). dusk_ts is today's
+-- astronomical dusk as a Unix timestamp, or nil if unknown.
+--   06-09 weather, 09-17 home, 17-dusk home, dusk-23 starchart,
+--   23-06 clock.
+function Logic.auto_screen(hour, now_ts, dusk_ts)
+    if hour >= 6 and hour < 9 then
+        return "weather"
+    elseif hour >= 9 and hour < 17 then
+        return "home"
+    elseif hour >= 17 and hour < 23 then
+        if dusk_ts and now_ts < dusk_ts then
+            return "home"
+        end
+        return "starchart"
+    end
+    return "clock"
+end
+
 return Logic
+

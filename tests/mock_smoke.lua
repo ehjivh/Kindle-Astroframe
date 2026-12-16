@@ -90,8 +90,16 @@ package.preload["device"] = function()
             return {
                 getCapacity = function() return 87 end,
                 isCharging = function() return true end,
+                frontlightIntensity = function() return 10 end,
+                setIntensity = function(_, v) _G.__fl = v end,
             }
         end,
+        wakeup_mgr = {
+            addTask = function(_, secs, cb)
+                _G.__rtc = { secs = secs, cb = cb }
+            end,
+            removeTasks = function() _G.__rtc = nil end,
+        },
     }
 end
 package.preload["ui/font"] = function()
@@ -212,7 +220,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.10.0")
+    info[1].label == "astroframe" and info[1].value == "v0.11.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -308,6 +316,27 @@ frame:show_screen("home")
 frame:paintTo(bb, 0, 0)
 check("paint home star mode", frame.last_paint_error == nil)
 plugin.settings:set("home_content", "photo")
+
+-- Phase 5: manual hold, warning jump, RTC wake scheduling.
+plugin.settings:set("auto_switch", true)
+frame:show_screen("astro")
+frame:_phase5_tick()
+check("manual hold keeps screen", frame.screen_id == "astro")
+frame._known_warnings = {}
+frame._weather = { warnings = { { code = "03", name = "大雨警報" } } }
+frame._weather_profile = frame:_profile().id
+frame._weather_loaded_at = os.time()
+frame:_phase5_tick()
+check("new warning jumps home", frame.screen_id == "home")
+frame._weather = nil
+frame._known_warnings = nil
+plugin.settings:set("power_mode", "battery")
+frame:_schedule_rtc_wake()
+check("rtc wake scheduled", _G.__rtc ~= nil and _G.__rtc.secs == 1200)
+frame:_cancel_rtc_wake()
+check("rtc wake cancelled", _G.__rtc == nil)
+plugin.settings:set("power_mode", "mains")
+frame:show_screen("home")
 
 -- Diagonal swipe and two-finger tap take a screenshot with a path.
 frame:onSwipe({ direction = "northeast" })

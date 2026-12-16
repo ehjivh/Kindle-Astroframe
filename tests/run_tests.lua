@@ -262,6 +262,16 @@ eq("holiday citizen 2026-09-22",
 eq("holiday equinox autumn", Logic.holidays_in_month(2026, 9)[23], "秋分の日")
 
 
+-- Auto screen schedule (dusk at 18:20 = ts 66000 for the test).
+eq("auto morning weather", Logic.auto_screen(7, 25200, 66000), "weather")
+eq("auto daytime home", Logic.auto_screen(12, 43200, 66000), "home")
+eq("auto evening home", Logic.auto_screen(17, 63000, 66000), "home")
+eq("auto night starchart", Logic.auto_screen(20, 72000, 66000), "starchart")
+eq("auto late clock", Logic.auto_screen(23, 82800, 66000), "clock")
+eq("auto deep night clock", Logic.auto_screen(3, 10800, 66000), "clock")
+eq("auto no dusk starchart", Logic.auto_screen(19, 68400, nil), "starchart")
+
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)

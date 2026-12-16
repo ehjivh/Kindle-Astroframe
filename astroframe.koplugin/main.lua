@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.10.0"
+local VERSION = "0.11.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -49,6 +49,8 @@ local DEFAULTS = {
     autostart = false,
     theme = "dark", -- "dark" or "light"
     home_content = "photo", -- "photo" or "star"
+    auto_switch = true, -- time-of-day default screen (SPEC 4.7)
+    night_dim = true, -- dim the frontlight 23:00-06:00
     clock_analog = false,
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
@@ -278,6 +280,8 @@ function Frame:init()
     self:_start_keep_awake()
     self:_schedule_minute_tick()
     self:_schedule_photo_tick()
+    self:_phase5_tick()
+    self:_schedule_rtc_wake()
 end
 
 -- Layout metrics, scaled from the 1448x1072 reference panel.
@@ -374,8 +378,128 @@ function Frame:_cancel_timers()
     self.timers = {}
 end
 
+--------------------------------------------------------------------------
+-- Phase 5: automatic switching, warning alerts, night dimming,
+-- battery-mode RTC wakeups
+--------------------------------------------------------------------------
+
+function Frame:_apply_night_dim()
+    local hour = os.date("*t").hour
+    local night = hour >= 23 or hour < 6
+    local ok, powerd = pcall(function()
+        return Device:getPowerDevice()
+    end)
+    if not ok or not powerd or not powerd.setIntensity then
+        return
+    end
+    local function intensity()
+        local ok2, v = pcall(function()
+            if powerd.frontlightIntensity then
+                return powerd:frontlightIntensity()
+            end
+            return powerd.fl_intensity
+        end)
+        return ok2 and v or nil
+    end
+    if night and self.settings:get("night_dim") then
+        local cur = intensity()
+        if cur and cur > 2 and self._saved_intensity == nil then
+            self._saved_intensity = cur
+            pcall(function() powerd:setIntensity(2) end)
+        end
+    elseif self._saved_intensity ~= nil then
+        local saved = self._saved_intensity
+        self._saved_intensity = nil
+        pcall(function() powerd:setIntensity(saved) end)
+    end
+end
+
+function Frame:_restore_frontlight()
+    if self._saved_intensity == nil then
+        return
+    end
+    local saved = self._saved_intensity
+    self._saved_intensity = nil
+    pcall(function()
+        Device:getPowerDevice():setIntensity(saved)
+    end)
+end
+
+-- Runs every minute: warning detection, automatic screen switching,
+-- night dimming.
+function Frame:_phase5_tick()
+    local now = os.time()
+    -- New warning/advisory: jump to home so it is seen (SPEC 4.7).
+    local weather = self:_weather_data()
+    if weather and weather.warnings then
+        local codes = {}
+        for _, warning in ipairs(weather.warnings) do
+            codes[warning.code] = true
+        end
+        if self._known_warnings then
+            for code in pairs(codes) do
+                if not self._known_warnings[code]
+                    and self.screen_id ~= "home" then
+                    self:show_screen("home", false)
+                    self._hold_until = now + 1800
+                    break
+                end
+            end
+        end
+        self._known_warnings = codes
+    end
+    -- Time-of-day default screen.
+    if self.settings:get("auto_switch")
+        and self.screen_id ~= "settings"
+        and now >= (self._hold_until or 0) then
+        local data = self:_astro_data()
+        local dusk_ts = data and data.sun.astronomical_dusk
+            and math.floor(Astronomy.jd_to_unix(
+                data.sun.astronomical_dusk)) or nil
+        local target = Logic.auto_screen(os.date("*t").hour, now, dusk_ts)
+        if target ~= self.screen_id then
+            self:show_screen(target, false)
+        end
+    end
+    self:_apply_night_dim()
+end
+
+-- Battery mode: RTC wakeup every 20 minutes (60 when low) to refresh
+-- the screen, then the device may sleep again. Whether the wakeup is
+-- stable on the PW3 is a device-verification item (SPEC 7).
+function Frame:_schedule_rtc_wake()
+    self:_cancel_rtc_wake()
+    if self.settings:get("power_mode") ~= "battery"
+        or not Device.wakeup_mgr then
+        return
+    end
+    local capacity = battery_info()
+    local interval = (capacity and capacity < 20) and 3600 or 1200
+    self._rtc_callback = function()
+        if self.closed then
+            return
+        end
+        self:_phase5_tick()
+        UIManager:setDirty(self, "full")
+        self:_schedule_rtc_wake()
+    end
+    pcall(function()
+        Device.wakeup_mgr:addTask(interval, self._rtc_callback)
+    end)
+end
+
+function Frame:_cancel_rtc_wake()
+    if self._rtc_callback and Device.wakeup_mgr then
+        pcall(function()
+            Device.wakeup_mgr:removeTasks(nil, self._rtc_callback)
+        end)
+    end
+    self._rtc_callback = nil
+end
+
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
+        self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
         -- every 30 minutes clears residual images on the e-ink panel.
         self._minute_count = (self._minute_count or 0) + 1
@@ -413,9 +537,14 @@ end
 -- Input
 --------------------------------------------------------------------------
 
-function Frame:show_screen(id)
+function Frame:show_screen(id, manual)
     self.screen_id = id
     self._cal_day = nil
+    if manual ~= false then
+        -- A manual switch holds the screen for 30 minutes before
+        -- automatic switching resumes (SPEC 4.7).
+        self._hold_until = os.time() + 1800
+    end
     self.settings:set("screen", id)
     UIManager:setDirty(self, "full")
 end
@@ -568,6 +697,8 @@ function Frame:close()
     if self.closed then return end
     self.closed = true
     self:_cancel_timers()
+    self:_cancel_rtc_wake()
+    self:_restore_frontlight()
     self:_stop_keep_awake()
     self:_free_photo_widget()
     UIManager:close(self)
@@ -580,6 +711,8 @@ function Frame:onCloseWidget()
     -- Teardown path when KOReader closes us without going through close().
     self.closed = true
     self:_cancel_timers()
+    self:_cancel_rtc_wake()
+    self:_restore_frontlight()
     self:_stop_keep_awake()
     self:_free_photo_widget()
 end
@@ -859,7 +992,15 @@ function Frame:_paint_home(bb, L)
         end
     end
 
-    -- Footer of the panel: battery icon only.
+    -- Footer of the panel: battery icon (plus a low-battery warning
+    -- in battery mode, SPEC 7).
+    local capacity = battery_info()
+    if self.settings:get("power_mode") == "battery"
+        and capacity and capacity < 20 then
+        draw_text_fit(bb, "電池残量が低下しています", cx,
+            L.content_h - math.floor(104 * L.scale), max_w,
+            math.floor(16 * L.scale), true, T.fg)
+    end
     paint_battery(bb, cx, L.content_h - math.floor(52 * L.scale),
         L.scale, T.sub)
 end
@@ -1794,6 +1935,10 @@ function Frame:_settings_rows()
               math.floor((st:get("photo_interval") or 600) / 60)) },
         { id = "clock_analog", label = "時計",
           value = st:get("clock_analog") and "アナログ" or "デジタル" },
+        { id = "auto_switch", label = "自動切替（時間帯）",
+          value = st:get("auto_switch") and "ON" or "OFF" },
+        { id = "night_dim", label = "深夜減光（23〜6時）",
+          value = st:get("night_dim") and "ON" or "OFF" },
         { id = "star_labels", label = "星図の文字",
           value = onoff(st:get("star_labels")) },
         { id = "star_lines", label = "星図の星座線",
@@ -1809,8 +1954,8 @@ function Frame:_settings_layout(L)
     return {
         margin = margin,
         row_w = row_w,
-        top = math.floor(132 * L.scale),
-        row_h = math.floor(80 * L.scale),
+        top = math.floor(124 * L.scale),
+        row_h = math.floor(68 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -1992,6 +2137,7 @@ function Frame:_tap_settings(x, y, L)
         else
             self:_stop_keep_awake()
         end
+        self:_schedule_rtc_wake()
     elseif id == "rotation" then
         local rot = st:get("rotation") == "clockwise"
             and "counter" or "clockwise"
@@ -2012,6 +2158,9 @@ function Frame:_tap_settings(x, y, L)
         st:set("photo_interval", nxt)
     else
         st:set(id, not st:get(id))
+    end
+    if id == "night_dim" or id == "auto_switch" then
+        self:_phase5_tick()
     end
     UIManager:setDirty(self, "full")
 end
