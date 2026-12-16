@@ -257,5 +257,67 @@ function Logic.auto_screen(hour, now_ts, dusk_ts)
     return "clock"
 end
 
-return Logic
 
+
+-- Major meteor showers (National Astronomical Observatory of Japan,
+-- "主な流星群" table, data from IMO): name, activity period,
+-- peak date, ZHR at peak, expected hourly rate near Japan at peak.
+Logic.METEOR_SHOWERS = {
+    { name = "しぶんぎ座流星群", from = { 12, 28 }, to = { 1, 12 },
+      peak = { 1, 4 }, zhr = 80, hourly = 30 },
+    { name = "4月こと座流星群", from = { 4, 14 }, to = { 4, 30 },
+      peak = { 4, 22 }, zhr = 18, hourly = 10 },
+    { name = "みずがめ座η流星群", from = { 4, 19 }, to = { 5, 28 },
+      peak = { 5, 6 }, zhr = 50, hourly = 5 },
+    { name = "みずがめ座δ南流星群", from = { 7, 12 }, to = { 8, 23 },
+      peak = { 7, 31 }, zhr = 25, hourly = 5 },
+    { name = "ペルセウス座流星群", from = { 7, 17 }, to = { 8, 24 },
+      peak = { 8, 13 }, zhr = 100, hourly = 40 },
+    { name = "10月りゅう座流星群", from = { 10, 6 }, to = { 10, 10 },
+      peak = { 10, 9 }, zhr = 5, hourly = 2 },
+    { name = "オリオン座流星群", from = { 10, 2 }, to = { 11, 7 },
+      peak = { 10, 21 }, zhr = 20, hourly = 10 },
+    { name = "おうし座南流星群", from = { 9, 20 }, to = { 11, 20 },
+      peak = { 11, 5 }, zhr = 7, hourly = 3 },
+    { name = "おうし座北流星群", from = { 10, 20 }, to = { 12, 10 },
+      peak = { 11, 12 }, zhr = 5, hourly = 2 },
+    { name = "しし座流星群", from = { 11, 6 }, to = { 11, 30 },
+      peak = { 11, 18 }, zhr = 10, hourly = 4 },
+    { name = "ふたご座流星群", from = { 12, 4 }, to = { 12, 20 },
+      peak = { 12, 14 }, zhr = 150, hourly = 60 },
+}
+
+local function day_number(month, day)
+    local cum = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 }
+    return cum[month] + day
+end
+
+-- Showers whose activity period includes the date, each with
+-- near_peak true within two days of the peak date.
+function Logic.meteor_showers_active(month, day)
+    local today = day_number(month, day)
+    local active = {}
+    for _, shower in ipairs(Logic.METEOR_SHOWERS) do
+        local from = day_number(shower.from[1], shower.from[2])
+        local to = day_number(shower.to[1], shower.to[2])
+        local inside
+        if from <= to then
+            inside = today >= from and today <= to
+        else
+            inside = today >= from or today <= to
+        end
+        if inside then
+            local peak = day_number(shower.peak[1], shower.peak[2])
+            local diff = math.abs(today - peak)
+            diff = math.min(diff, 365 - diff)
+            active[#active + 1] = {
+                name = shower.name, from = shower.from, to = shower.to,
+                peak = shower.peak, zhr = shower.zhr,
+                hourly = shower.hourly, near_peak = diff <= 2,
+            }
+        end
+    end
+    return active
+end
+
+return Logic

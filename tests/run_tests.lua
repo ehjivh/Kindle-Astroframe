@@ -299,8 +299,23 @@ eq("release zipball fallback", rel2 and rel2.url, "https://example/zip")
 eq("release invalid", Logic.parse_release("{}"), nil)
 
 
+-- Meteor showers (NAOJ major showers)
+eq("meteor geminids Dec 16", #Logic.meteor_showers_active(12, 16), 1)
+eq("meteor geminids name", Logic.meteor_showers_active(12, 16)[1].name,
+    "ふたご座流星群")
+check("meteor geminids near peak Dec 14",
+    Logic.meteor_showers_active(12, 14)[1].near_peak)
+eq("meteor quadrantids Jan 4", Logic.meteor_showers_active(1, 4)[1].name,
+    "しぶんぎ座流星群")
+eq("meteor quadrantids Dec 30", #Logic.meteor_showers_active(12, 30), 1)
+eq("meteor none Feb 15", #Logic.meteor_showers_active(2, 15), 0)
+eq("meteor Oct 9 count", #Logic.meteor_showers_active(10, 9), 3)
+eq("meteor perseids Aug 13", Logic.meteor_showers_active(8, 13)[2].name,
+    "ペルセウス座流星群")
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)
 end
 print("all tests passed")
+

@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.15.1"
+local VERSION = "0.16.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1631,6 +1631,33 @@ function Frame:_paint_astro(bb, L)
     ry = ry + math.floor(10 * L.scale)
     draw_text(bb, "高度が負の惑星は地平線下", rx, ry,
         math.floor(16 * L.scale), false, T.sub)
+
+    -- Meteor showers in their activity period (NAOJ major showers).
+    local today = os.date("*t", now)
+    local showers = Logic.meteor_showers_active(today.month, today.day)
+    if #showers > 0 then
+        local my = math.max(ly, ry) + math.floor(64 * L.scale)
+        bb:paintRect(margin, my - math.floor(18 * L.scale),
+            L.w - margin * 2, 2, T.line)
+        draw_text(bb, "流星群（出現期間中）", margin, my,
+            math.floor(22 * L.scale), true)
+        my = my + math.floor(52 * L.scale)
+        for i, shower in ipairs(showers) do
+            local col_x = margin + ((i - 1) % 2) * col_w
+            local line_y = my + math.floor((i - 1) / 2)
+                * math.floor(44 * L.scale)
+            local text = string.format(
+                "%s%s　%d/%d〜%d/%d・極大%d/%d頃・ZHR %d・約%d個/時",
+                shower.name, shower.near_peak and "（極大期）" or "",
+                shower.from[1], shower.from[2],
+                shower.to[1], shower.to[2],
+                shower.peak[1], shower.peak[2],
+                shower.zhr, shower.hourly)
+            draw_text_fit(bb, text, col_x + col_w / 2, line_y,
+                col_w - math.floor(16 * L.scale),
+                math.floor(18 * L.scale), shower.near_peak, T.fg)
+        end
+    end
 end
 
 -- Simple vector weather icon drawn from the JMA weather code:
@@ -2682,7 +2709,8 @@ function Frame:_paint_help(bb, L, sl)
             { "カレンダー：日を押すと月・天文情報と", false },
             { "　おすすめ観望時間、20時の惑星を表示。", false },
             { "時計：タップでデジタル／アナログ切替。", false },
-            { "天文：月・太陽・惑星の現在位置。", false },
+            { "天文：月・太陽・惑星の現在位置。出現", false },
+            { "　期間中の主な流星群（国立天文台）も表示。", false },
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
             { "　文字と星座線は右側の行タップで切替。", false },
