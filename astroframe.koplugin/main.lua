@@ -35,7 +35,7 @@ local Profiles = require("profiles")
 local Astronomy = require("astronomy")
 
 local Screen = Device.screen
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -434,12 +434,21 @@ function Frame:_paint_photo(bb, x, y, w, h)
         self:_free_photo_widget()
         local ok, widget = pcall(function()
             local probe = ImageWidget:new{ file = self.current_photo }
-            local orig = probe:getOriginalSize()
+            local orig = probe.getOriginalSize and probe:getOriginalSize()
             if probe.free then probe:free() end
-            local scale = math.max(w / orig.w, h / orig.h)
+            if orig and orig.w and orig.h and orig.w > 0 and orig.h > 0 then
+                local scale = math.max(w / orig.w, h / orig.h)
+                return ImageWidget:new{
+                    file = self.current_photo,
+                    scale_factor = scale,
+                }
+            end
             return ImageWidget:new{
                 file = self.current_photo,
-                scale_factor = scale,
+                width = w,
+                height = h,
+                scale_factor = 0,
+                crop_to_fit = true,
             }
         end)
         if not ok or not widget then
@@ -452,28 +461,55 @@ function Frame:_paint_photo(bb, x, y, w, h)
         self.photo_widget_h = h
     end
     local dimen = self.photo_widget:getSize()
-    local ox = x + math.floor((w - dimen.w) / 2)
-    local oy = y + math.floor((h - dimen.h) / 2)
-    local ok = pcall(function()
-        self.photo_widget:paintTo(bb, ox, oy)
+    if dimen and dimen.w and dimen.w > 0 and dimen.h and dimen.h > 0 then
+        local ox = x + math.floor((w - dimen.w) / 2)
+        local oy = y + math.floor((h - dimen.h) / 2)
+        local ok = pcall(function()
+            self.photo_widget:paintTo(bb, ox, oy)
+        end)
+        if ok then
+            return true
+        end
+    end
+    -- Fallback: let ImageWidget fit/crop into the rect itself.
+    logger.warn("astroframe: cover paint failed, falling back",
+        self.current_photo)
+    self:_free_photo_widget()
+    local ok, widget = pcall(function()
+        return ImageWidget:new{
+            file = self.current_photo,
+            width = w,
+            height = h,
+            scale_factor = 0,
+            crop_to_fit = true,
+        }
     end)
-    if not ok then
-        logger.warn("astroframe: photo paint failed", self.current_photo)
-        self:_free_photo_widget()
+    if not ok or not widget then
         return false
     end
-    return true
+    self.photo_widget = widget
+    self.photo_widget_path = self.current_photo
+    self.photo_widget_w = w
+    self.photo_widget_h = h
+    local ok2 = pcall(function()
+        widget:paintTo(bb, x, y)
+    end)
+    return ok2
 end
 
 function Frame:_paint_no_photo(bb, x, y, w, h, L)
     bb:paintRect(x, y, w, h, Blitbuffer.COLOR_WHITE)
     local cx = x + w / 2
+    local max_w = w - math.floor(64 * L.scale)
     local ty = y + math.floor(h / 2 - 90 * L.scale)
-    draw_text_centered(bb, "写真がありません", cx, ty, math.floor(44 * L.scale), true)
-    draw_text_centered(bb, "USB接続で次のフォルダへ写真を入れてください",
-        cx, ty + math.floor(70 * L.scale), math.floor(30 * L.scale))
-    draw_text_centered(bb, self.photo_dir,
-        cx, ty + math.floor(120 * L.scale), math.floor(26 * L.scale))
+    local d = draw_text_fit(bb, "写真がありません", cx, ty, max_w,
+        math.floor(34 * L.scale), true)
+    ty = ty + d.h + math.floor(24 * L.scale)
+    d = draw_text_fit(bb, "USB接続で次のフォルダへ写真を入れてください",
+        cx, ty, max_w, math.floor(20 * L.scale))
+    ty = ty + d.h + math.floor(16 * L.scale)
+    draw_text_fit(bb, self.photo_dir, cx, ty, max_w,
+        math.floor(17 * L.scale), false, GRAY)
 end
 
 -- Astronomy data for today at the current profile, cached per day.
@@ -503,30 +539,30 @@ local function jd_time(jd)
     return os.date("%H:%M", math.floor(Astronomy.jd_to_unix(jd)))
 end
 
--- Moon disc: lit part in white, shadow disc offset by phase.
-local function paint_moon(bb, cx, cy, r, illum, waxing)
+-- Moon disc with a correct terminator: the lit region is bounded by
+-- the limb semicircle on the sunward side and a half-ellipse whose
+-- semi-axis is r*cos(phase angle). Waxing: right side lit (northern
+-- hemisphere view). Colors are parameters because the home panel is
+-- black and the astro screen is white.
+local function paint_moon(bb, cx, cy, r, illum, waxing, lit, dark, outline)
+    local cos_i = 2 * illum - 1
     for dy = -r, r do
         local half = math.floor(math.sqrt(math.max(0, r * r - dy * dy)))
-        bb:paintRect(cx - half, cy + dy, half * 2, 1, Blitbuffer.COLOR_WHITE)
-    end
-    local offset = math.floor(2 * r * illum)
-    if not waxing then offset = -offset end
-    local sx = cx + (waxing and -1 or 1) * (2 * r - offset)
-    -- shadow disc, clipped to the moon disc row by row
-    for dy = -r, r do
-        local half = math.floor(math.sqrt(math.max(0, r * r - dy * dy)))
-        local shalf = half
-        local left = math.max(cx - half, sx - shalf)
-        local right = math.min(cx + half, sx + shalf)
-        if right > left then
-            bb:paintRect(left, cy + dy, right - left, 1, Blitbuffer.COLOR_BLACK)
+        if half > 0 then
+            bb:paintRect(cx - half, cy + dy, half * 2, 1, dark)
+            local xt = math.floor(-cos_i * half)
+            local left, right
+            if waxing then
+                left, right = cx + xt, cx + half
+            else
+                left, right = cx - half, cx - xt
+            end
+            if right > left then
+                bb:paintRect(left, cy + dy, right - left, 1, lit)
+            end
+            bb:paintRect(cx - half, cy + dy, 2, 1, outline)
+            bb:paintRect(cx + half - 2, cy + dy, 2, 1, outline)
         end
-    end
-    -- outline
-    for dy = -r, r do
-        local half = math.floor(math.sqrt(math.max(0, r * r - dy * dy)))
-        bb:paintRect(cx - half, cy + dy, 2, 1, LIGHT_GRAY)
-        bb:paintRect(cx + half - 2, cy + dy, 2, 1, LIGHT_GRAY)
     end
 end
 
@@ -557,7 +593,8 @@ function Frame:_paint_home(bb, L)
     local jd = Astronomy.jd_from_unix(os.time())
     local phase = Astronomy.moon_phase(jd)
     local r = math.floor(44 * L.scale)
-    paint_moon(bb, cx, y + r, r, phase.illumination, phase.is_waxing)
+    paint_moon(bb, cx, y + r, r, phase.illumination, phase.is_waxing,
+        Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, GRAY)
     y = y + r * 2 + math.floor(16 * L.scale)
     d = draw_text_fit(bb, string.format("月齢 %.1f  %s",
         phase.age_days, phase.phase_name_ja), cx, y, max_w,
@@ -657,7 +694,8 @@ function Frame:_paint_astro(bb, L)
     -- Left column: Moon and Sun
     local ly = y
     local r = math.floor(40 * L.scale)
-    paint_moon(bb, margin + r, ly + r, r, phase.illumination, phase.is_waxing)
+    paint_moon(bb, margin + r, ly + r, r, phase.illumination, phase.is_waxing,
+        LIGHT_GRAY, Blitbuffer.COLOR_BLACK, GRAY)
     draw_text(bb, string.format("月齢 %.1f日", phase.age_days),
         margin + r * 2 + math.floor(28 * L.scale), ly + math.floor(6 * L.scale),
         math.floor(26 * L.scale), true)
