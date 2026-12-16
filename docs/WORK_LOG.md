@@ -25,3 +25,5 @@
 - 実機（PW3、KOReader v2026.07.1、2026-12-14導入）のcrash.logを確認した。astroframeとtailscale.kopluginはどちらも読み込まれ、astroframeは起動した。
 - astroframeの不具合1件：写真フォルダが `./documents/astroframe/photos` と相対パスで解決され読めなかった。`DataStorage:getDataDir()` が相対値を返すためであり、`getFullDataDir()` へ変更した（v0.1.1）。あわせて `_meta.lua` の非推奨 `name` フィールドを削除した。
 - koreader-tailscaleのバイナリ導入（Install/Update Tailscale）は実機で失敗した。crash.logには導入スクリプトの出力が残らず、失敗箇所は未特定である。回避策として、プラグインがピン留めする1.106.4 arm版をPC側で取得し、SHA-256がピン値 `6ecc5b5f...` と一致することを確認したうえで、バイナリ2点をUSB配置する手動導入パッケージを用意した。
+
+- 追記（同日15:49のセッション）：手動配置後も起動しなかった。crash.logに `start_tailscale.sh: \r: not found` が繰り返し記録されており、スクリプトがCRLF改行で端末へ入っていたことが原因である。こちらで用意したパッケージ内ファイルはLFであることを確認済みのため、Windows側のgit clone（core.autocrlf）等の経路で変換された可能性が高い。再発防止として `.gitattributes` で `*.sh` 等のLF固定を追加し、バイナリ同梱・LF検証済みの完全版zipを別途用意した。
