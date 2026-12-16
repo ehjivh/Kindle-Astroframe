@@ -385,4 +385,153 @@ function Astronomy.moon_events(lat, lon, day_start_jd)
     }
 end
 
+
+-- Twenty-four solar terms (nijushisekki): solar ecliptic longitude
+-- in 15-degree steps from the spring equinox.
+Astronomy.SOLAR_TERMS = {
+    "春分", "清明", "穀雨", "立夏", "小満", "芒種", "夏至", "小暑",
+    "大暑", "立秋", "処暑", "白露", "秋分", "寒露", "霜降", "立冬",
+    "小雪", "大雪", "冬至", "小寒", "大寒", "立春", "雨水", "啓蟄",
+}
+
+local function solar_longitude(jd)
+    return Astronomy.sun_position(jd).ecl_lon
+end
+
+-- JD when the solar longitude reaches target (degrees), searching
+-- forward from jd_start within the next 40 days.
+local function solar_longitude_crossing(target, jd_start)
+    local function diff(jd)
+        return norm180(solar_longitude(jd) - target)
+    end
+    local lo, hi = jd_start, jd_start + 40
+    if diff(lo) > 0 then return nil end
+    for _ = 1, 60 do
+        local mid = (lo + hi) / 2
+        if diff(mid) < 0 then lo = mid else hi = mid end
+    end
+    return (lo + hi) / 2
+end
+
+-- Current solar term and the next one with its JD.
+function Astronomy.solar_term(jd)
+    local lon = solar_longitude(jd)
+    local idx = math.floor(lon / 15) % 24
+    local next_target = (idx + 1) * 15 % 360
+    return {
+        current = Astronomy.SOLAR_TERMS[idx + 1],
+        next_name = Astronomy.SOLAR_TERMS[(idx + 1) % 24 + 1],
+        next_jd = solar_longitude_crossing(next_target, jd),
+    }
+end
+
+-- JD of the new moon nearest to jd (elongation zero crossing).
+local function new_moon_near(jd)
+    local function elong(j)
+        return norm180(Astronomy.moon_position(j).ecl_lon
+            - Astronomy.sun_position(j).ecl_lon)
+    end
+    local lo, hi = jd - 16, jd + 16
+    -- Scan for the sign change closest to jd.
+    local best
+    local prev_j, prev_v = lo, elong(lo)
+    local j = lo + 0.5
+    while j <= hi do
+        local v = elong(j)
+        if prev_v < 0 and v >= 0 then
+            local a, b = prev_j, j
+            for _ = 1, 50 do
+                local mid = (a + b) / 2
+                if elong(mid) < 0 then a = mid else b = mid end
+            end
+            local nm = (a + b) / 2
+            if not best or math.abs(nm - jd) < math.abs(best - jd) then
+                best = nm
+            end
+        end
+        prev_j, prev_v = j, v
+        j = j + 0.5
+    end
+    return best
+end
+
+local function jst_date(jd)
+    local t = os.date("!*t", Astronomy.jd_to_unix(jd) + 9 * 3600)
+    return t.year, t.month, t.day
+end
+
+local function jst_day_number(jd)
+    local y, m, d = jst_date(jd)
+    -- Days since epoch for the JST calendar date (UTC arithmetic).
+    return math.floor(os.time{ year = y, month = m, day = d,
+        hour = 12 } / 86400)
+end
+
+-- Japanese lunisolar calendar (kyureki) date for a JD, computed
+-- astronomically: months start on the JST date of the new moon,
+-- the month containing the winter solstice is month 11, and a
+-- month without a major solar term (chuki) is a leap month.
+-- Approximate: the low-precision Moon can shift a new moon by
+-- tens of minutes, so a date near midnight may differ by a day.
+function Astronomy.lunisolar(jd)
+    local today = jst_day_number(jd)
+    -- Build the sequence of months around jd.
+    local first_nm = new_moon_near(jd - 400)
+    local months = {}
+    local nm = first_nm
+    for _ = 1, 18 do
+        local next_nm = new_moon_near(nm + 29.53)
+        months[#months + 1] = {
+            start = jst_day_number(nm),
+            start_jd = nm,
+            next_jd = next_nm,
+        }
+        nm = next_nm
+    end
+    -- Major solar terms (chuki, longitude multiple of 30) per month.
+    for _, month in ipairs(months) do
+        month.chuki = {}
+        local lon = solar_longitude(month.start_jd)
+        local target = math.ceil(lon / 30) * 30 % 360
+        local crossing = solar_longitude_crossing(target, month.start_jd)
+        if crossing and jst_day_number(crossing) < jst_day_number(month.next_jd)
+            and jst_day_number(crossing) >= month.start then
+            month.chuki[#month.chuki + 1] = target
+        end
+    end
+    -- Anchor: the month containing the winter solstice (270 deg)
+    -- at or before the current month is month 11.
+    local current_idx
+    for i, month in ipairs(months) do
+        if today >= month.start
+            and today < jst_day_number(month.next_jd) then
+            current_idx = i
+        end
+    end
+    if not current_idx then return nil end
+    local anchor_idx
+    for i = current_idx, 1, -1 do
+        for _, target in ipairs(months[i].chuki) do
+            if target == 270 then anchor_idx = i end
+        end
+        if anchor_idx then break end
+    end
+    if not anchor_idx then return nil end
+    local number, leap = 11, false
+    for i = anchor_idx + 1, current_idx do
+        if #months[i].chuki == 0 then
+            leap = true -- same number as previous month
+        else
+            number = number % 12 + 1
+            leap = false
+        end
+    end
+    return {
+        month = number,
+        day = today - months[current_idx].start + 1,
+        leap = leap,
+    }
+end
+
+
 return Astronomy

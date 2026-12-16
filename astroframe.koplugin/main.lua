@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.16.0"
+local VERSION = "0.17.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1590,6 +1590,14 @@ function Frame:_paint_astro(bb, L)
     ly = row(margin, ly, "天文薄明", string.format("%s - %s",
         jd_time(data.sun.astronomical_dawn),
         jd_time(data.sun.astronomical_dusk)))
+    local term = Astronomy.solar_term(jd)
+    ly = row(margin, ly, "二十四節気", string.format("%s（次 %s %s）",
+        term.current, term.next_name,
+        term.next_jd and os.date("%m/%d",
+            Astronomy.jd_to_unix(term.next_jd)) or "--"))
+    local lunar = Astronomy.lunisolar(jd)
+    ly = row(margin, ly, "旧暦", lunar and string.format("%s%d月%d日",
+        lunar.leap and "閏" or "", lunar.month, lunar.day) or "不明")
 
     -- Right column: planets now
     local rx = margin + col_w + math.floor(24 * L.scale)
@@ -2711,6 +2719,7 @@ function Frame:_paint_help(bb, L, sl)
             { "時計：タップでデジタル／アナログ切替。", false },
             { "天文：月・太陽・惑星の現在位置。出現", false },
             { "　期間中の主な流星群（国立天文台）も表示。", false },
+            { "　二十四節気と旧暦は天文計算による概算。", false },
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
             { "　文字と星座線は右側の行タップで切替。", false },

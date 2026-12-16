@@ -313,6 +313,25 @@ eq("meteor Oct 9 count", #Logic.meteor_showers_active(10, 9), 3)
 eq("meteor perseids Aug 13", Logic.meteor_showers_active(8, 13)[2].name,
     "ペルセウス座流星群")
 
+
+-- Solar terms and lunisolar calendar
+local function jd_noon(y, m, d)
+    return Astronomy.jd_from_unix(os.time{
+        year = y, month = m, day = d, hour = 12 })
+end
+eq("solar term Dec 16 2026",
+    Astronomy.solar_term(jd_noon(2026, 12, 16)).current, "大雪")
+eq("solar term next Dec 16 2026",
+    Astronomy.solar_term(jd_noon(2026, 12, 16)).next_name, "冬至")
+local lunar = Astronomy.lunisolar(jd_noon(2026, 12, 16))
+eq("lunisolar Dec 16 2026 month", lunar.month, 11)
+eq("lunisolar Dec 16 2026 day", lunar.day, 8)
+lunar = Astronomy.lunisolar(jd_noon(2026, 2, 17))
+eq("lunisolar new year 2026", lunar.month * 100 + lunar.day, 101)
+lunar = Astronomy.lunisolar(jd_noon(2025, 8, 1))
+check("lunisolar leap month 2025", lunar.leap and lunar.month == 6
+    and lunar.day == 8)
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)
