@@ -7,6 +7,7 @@ package.path = "astroframe.koplugin/?.lua;" .. package.path
 local Logic = require("logic")
 local Profiles = require("profiles")
 local Astronomy = require("astronomy")
+local Weather = require("weather")
 
 local failures = 0
 local function check(name, cond)
@@ -134,6 +135,105 @@ check("twilight order",
     and sun.civil_dawn < sun.sunrise
     and sun.sunset < sun.civil_dusk
     and sun.civil_dusk < sun.astronomical_dusk)
+
+
+-- Weather (Phase 3): fixture shaped like the JMA JSON fetched 2026-12-16.
+local forecast_fixture = {
+    {
+        reportDatetime = "2026-12-16T17:00:00+09:00",
+        publishingOffice = "和歌山地方気象台",
+        timeSeries = {
+            {
+                timeDefines = { "2026-12-16T17:00:00+09:00",
+                    "2026-12-17T00:00:00+09:00", "2026-12-18T00:00:00+09:00" },
+                areas = {
+                    { area = { name = "北部", code = "300010" },
+                      weatherCodes = { "200", "313", "101" },
+                      weathers = { "くもり", "雨　昼過ぎ　から　くもり", "晴れ　時々　くもり" },
+                      winds = { "北東の風", "東の風", "北西の風" } },
+                    { area = { name = "南部", code = "300020" },
+                      weatherCodes = { "200", "200", "200" },
+                      weathers = { "くもり", "くもり", "くもり" },
+                      winds = { "", "", "" } },
+                },
+            },
+            {
+                timeDefines = { "2026-12-16T18:00:00+09:00",
+                    "2026-12-17T00:00:00+09:00", "2026-12-17T06:00:00+09:00",
+                    "2026-12-17T12:00:00+09:00", "2026-12-17T18:00:00+09:00" },
+                areas = {
+                    { area = { name = "北部", code = "300010" },
+                      pops = { "10", "60", "80", "10", "0" } },
+                },
+            },
+            {
+                timeDefines = { "2026-12-17T00:00:00+09:00",
+                    "2026-12-17T09:00:00+09:00" },
+                areas = {
+                    { area = { name = "和歌山", code = "65042" },
+                      temps = { "10", "17" } },
+                },
+            },
+        },
+    },
+    {
+        timeSeries = {
+            {
+                timeDefines = { "2026-12-17T00:00:00+09:00",
+                    "2026-12-18T00:00:00+09:00" },
+                areas = {
+                    { area = { name = "和歌山県", code = "300000" },
+                      weatherCodes = { "313", "101" },
+                      pops = { "", "10" }, reliabilities = { "", "B" } },
+                },
+            },
+            {
+                timeDefines = { "2026-12-17T00:00:00+09:00",
+                    "2026-12-18T00:00:00+09:00" },
+                areas = {
+                    { area = { name = "和歌山", code = "65042" },
+                      tempsMin = { "", "10" }, tempsMax = { "", "15" } },
+                },
+            },
+        },
+    },
+}
+local fc = Weather.parse_forecast(forecast_fixture, "300010", "和歌山")
+eq("forecast days", #fc.days, 3)
+eq("forecast today weather", fc.days[1].weather, "くもり")
+eq("forecast tomorrow code", fc.days[2].code, "313")
+eq("forecast tomorrow pops", #fc.days[2].pops, 4)
+eq("forecast tomorrow pop 06", fc.days[2].pops[2].pop, 80)
+eq("forecast tomorrow temp min", fc.days[2].temp_min, 10)
+eq("forecast tomorrow temp max", fc.days[2].temp_max, 17)
+eq("weekly days", #fc.weekly, 2)
+eq("weekly pop empty is nil", fc.weekly[1].pop, nil)
+eq("weekly temp max", fc.weekly[2].temp_max, 15)
+eq("code label 313", Weather.code_label("313"), "雨後くもり")
+eq("code label fallback", Weather.code_label("999"), "999")
+
+local warning_fixture = {
+    { reportDatetime = "2026-12-16T10:00:00+09:00",
+      warning = { class20Items = {
+          { areaCode = "3020200", kinds = {
+              { code = "14", status = "発表" },
+              { code = "15", status = "発表" } } },
+          { areaCode = "3030400", kinds = {
+              { code = "03", status = "発表" } } },
+      } } },
+    { reportDatetime = "2026-12-16T15:00:00+09:00",
+      warning = { class20Items = {
+          { areaCode = "3020200", kinds = {
+              { code = "14", status = "解除" } } },
+      } } },
+}
+local warns = Weather.parse_warnings(warning_fixture, "3020200")
+eq("warnings merged count", #warns, 1)
+eq("warnings merged name", warns[1].name, "強風注意報")
+eq("warnings other municipality",
+    Weather.parse_warnings(warning_fixture, "3030400")[1].name, "大雨警報")
+eq("warnings none",
+    #Weather.parse_warnings(warning_fixture, "3020100"), 0)
 
 
 if failures > 0 then

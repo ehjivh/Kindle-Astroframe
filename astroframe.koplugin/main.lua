@@ -33,9 +33,10 @@ local Logic = require("logic")
 local Photos = require("photos")
 local Profiles = require("profiles")
 local Astronomy = require("astronomy")
+local Weather = require("weather")
 
 local Screen = Device.screen
-local VERSION = "0.2.1"
+local VERSION = "0.3.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -60,7 +61,6 @@ local BUTTONS = {
 }
 
 local PLACEHOLDERS = {
-    weather = { title = "天気", body = "Phase 3で実装予定\n（気象庁JSONを端末が直接取得）" },
     starchart = { title = "星図", body = "Phase 4で実装予定\n（日本式星座線）" },
 }
 
@@ -534,6 +534,29 @@ function Frame:_astro_data()
     return data
 end
 
+-- Weather, loaded lazily and refreshed when the cache is stale.
+-- Fetching is synchronous and can block for a few seconds; it only
+-- happens on first use and then at the JMA cache intervals.
+function Frame:_weather_data()
+    local profile = self:_profile()
+    local now = os.time()
+    if self._weather and self._weather_profile == profile.id
+        and now - (self._weather_loaded_at or 0) < Weather.WARNING_INTERVAL then
+        return self._weather
+    end
+    local ok, data = pcall(Weather.load,
+        DataStorage:getSettingsDir(), profile, false)
+    if ok and data then
+        self._weather = data
+        self._weather_profile = profile.id
+        self._weather_loaded_at = now
+    elseif not self._weather then
+        self._weather = false
+        self._weather_loaded_at = now
+    end
+    return self._weather or nil
+end
+
 local function jd_time(jd)
     if not jd then return "--:--" end
     return os.date("%H:%M", math.floor(Astronomy.jd_to_unix(jd)))
@@ -616,6 +639,33 @@ function Frame:_paint_home(bb, L)
         jd_time(data.sun.astronomical_dawn),
         jd_time(data.sun.astronomical_dusk)),
         cx, y, max_w, math.floor(16 * L.scale), false, LIGHT_GRAY)
+    local weather = self:_weather_data()
+    if weather and weather.forecast and weather.forecast.days[1] then
+        local day = weather.forecast.days[1]
+        local max_pop
+        for _, pop in ipairs(day.pops) do
+            if not max_pop or pop.pop > max_pop then max_pop = pop.pop end
+        end
+        local text = Weather.code_label(day.code)
+        if max_pop then
+            text = text .. string.format("  降水%d%%", max_pop)
+        end
+        if day.temp_max then
+            text = text .. string.format("  最高%d℃", day.temp_max)
+        end
+        y = y + d.h + math.floor(18 * L.scale)
+        draw_text_fit(bb, text, cx, y, max_w,
+            math.floor(18 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        if weather.warnings and #weather.warnings > 0 then
+            local names = {}
+            for _, warning in ipairs(weather.warnings) do
+                names[#names + 1] = warning.name
+            end
+            y = y + math.floor(40 * L.scale)
+            draw_text_fit(bb, table.concat(names, "・"), cx, y, max_w,
+                math.floor(16 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        end
+    end
 
     -- Footer of the panel: profile, photo count, battery.
     local fy = L.content_h - math.floor(96 * L.scale)
@@ -743,6 +793,113 @@ function Frame:_paint_astro(bb, L)
         math.floor(16 * L.scale), false, GRAY)
 end
 
+function Frame:_paint_weather(bb, L)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local profile = self:_profile()
+    local margin = math.floor(56 * L.scale)
+    local y = math.floor(40 * L.scale)
+    local d = draw_text_fit(bb, "天気  " .. profile.label .. "（和歌山県北部）",
+        L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
+    y = y + d.h + math.floor(18 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
+    y = y + math.floor(28 * L.scale)
+
+    local weather = self:_weather_data()
+    if not weather or not weather.forecast then
+        draw_text_fit(bb, "天気データを取得できませんでした",
+            L.w / 2, y + math.floor(60 * L.scale), L.w - margin * 2,
+            math.floor(24 * L.scale), true)
+        draw_text_fit(bb, "Wi-Fi接続を確認してください。取得でき次第表示します。",
+            L.w / 2, y + math.floor(130 * L.scale), L.w - margin * 2,
+            math.floor(19 * L.scale), false, GRAY)
+        return
+    end
+
+    if weather.warnings and #weather.warnings > 0 then
+        local names = {}
+        for _, warning in ipairs(weather.warnings) do
+            names[#names + 1] = warning.name
+        end
+        bb:paintRect(margin, y, L.w - margin * 2, math.floor(52 * L.scale),
+            Blitbuffer.COLOR_BLACK)
+        draw_text_fit(bb, profile.municipality .. "："
+            .. table.concat(names, "・"), L.w / 2,
+            y + math.floor(10 * L.scale), L.w - margin * 2 - 24,
+            math.floor(21 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        y = y + math.floor(72 * L.scale)
+    end
+
+    local forecast = weather.forecast
+    for i, day in ipairs(forecast.days) do
+        if i > 2 then break end
+        local label = i == 1 and "今日" or "明日"
+        draw_text(bb, label, margin, y, math.floor(24 * L.scale), true)
+        local text = day.weather or Weather.code_label(day.code)
+        draw_text_fit(bb, text, L.w / 2 + math.floor(80 * L.scale), y,
+            L.w - margin * 2 - math.floor(160 * L.scale),
+            math.floor(23 * L.scale), true)
+        y = y + math.floor(52 * L.scale)
+        local parts = {}
+        if #day.pops > 0 then
+            local pops = {}
+            for _, pop in ipairs(day.pops) do
+                pops[#pops + 1] = string.format("%d時 %d%%", pop.hour, pop.pop)
+            end
+            parts[#parts + 1] = "降水確率 " .. table.concat(pops, " / ")
+        end
+        if day.temp_min or day.temp_max then
+            parts[#parts + 1] = string.format("気温 %s℃ / %s℃",
+                day.temp_min and tostring(day.temp_min) or "-",
+                day.temp_max and tostring(day.temp_max) or "-")
+        end
+        if day.wind then
+            parts[#parts + 1] = day.wind
+        end
+        draw_text_fit(bb, table.concat(parts, "　"), L.w / 2, y,
+            L.w - margin * 2, math.floor(18 * L.scale), false, GRAY)
+        y = y + math.floor(58 * L.scale)
+    end
+
+    y = y + math.floor(6 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, GRAY)
+    y = y + math.floor(22 * L.scale)
+    draw_text(bb, "週間予報（和歌山県）", margin, y,
+        math.floor(20 * L.scale), true)
+    y = y + math.floor(48 * L.scale)
+    local weekly = forecast.weekly
+    if #weekly > 0 then
+        local col_w = (L.w - margin * 2) / #weekly
+        for i, day in ipairs(weekly) do
+            local cx = margin + col_w * (i - 0.5)
+            local m, dd = day.date:match("-(%d+)-(%d+)$")
+            draw_text_fit(bb, string.format("%d/%d", tonumber(m), tonumber(dd)),
+                cx, y, col_w - 8, math.floor(18 * L.scale), true)
+            draw_text_fit(bb, Weather.code_label(day.code), cx,
+                y + math.floor(40 * L.scale), col_w - 8,
+                math.floor(16 * L.scale))
+            draw_text_fit(bb, day.pop and (day.pop .. "%") or "-",
+                cx, y + math.floor(78 * L.scale), col_w - 8,
+                math.floor(16 * L.scale), false, GRAY)
+            draw_text_fit(bb, string.format("%s/%s℃",
+                day.temp_min and tostring(day.temp_min) or "-",
+                day.temp_max and tostring(day.temp_max) or "-"),
+                cx, y + math.floor(116 * L.scale), col_w - 8,
+                math.floor(16 * L.scale), false, GRAY)
+        end
+        y = y + math.floor(168 * L.scale)
+    end
+
+    local fetched = weather.forecast_fetched_at
+    local note = string.format("出典：気象庁（%s発表）",
+        (forecast.report or ""):sub(1, 16):gsub("T", " "))
+    if fetched then
+        note = note .. string.format("　取得 %s%s",
+            os.date("%H:%M", fetched), weather.stale and "（前回値）" or "")
+    end
+    draw_text_fit(bb, note, L.w / 2, L.content_h - math.floor(44 * L.scale),
+        L.w - margin * 2, math.floor(15 * L.scale), false, GRAY)
+end
+
 function Frame:_paint_placeholder(bb, L, ph)
     bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
     local cx = L.w / 2
@@ -792,6 +949,8 @@ function Frame:paintTo(bb, x, y)
             self:_paint_clock(bb, L)
         elseif self.screen_id == "astro" then
             self:_paint_astro(bb, L)
+        elseif self.screen_id == "weather" then
+            self:_paint_weather(bb, L)
         else
             self:_paint_placeholder(bb, L, PLACEHOLDERS[self.screen_id])
         end

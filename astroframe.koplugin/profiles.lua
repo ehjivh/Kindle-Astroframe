@@ -15,6 +15,7 @@ Profiles.list = {
         jma_subarea = "300010", -- northern Wakayama
         jma_temp_area = "和歌山",
         municipality = "海南市",
+        municipality_code = "3020200", -- JMA class20s, confirmed 2026-12-16
     },
     {
         id = "work",
@@ -25,6 +26,7 @@ Profiles.list = {
         jma_subarea = "300010",
         jma_temp_area = "和歌山",
         municipality = "紀美野町",
+        municipality_code = "3030400", -- JMA class20s, confirmed 2026-12-16
     },
 }
 
