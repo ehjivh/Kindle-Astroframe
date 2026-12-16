@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.18.0"
+local VERSION = "0.18.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -588,8 +588,14 @@ function Frame:onTap(ges)
             return true
         end
         if self._star_page == 3 then
-            if y < math.floor(52 * L.scale) and x < L.w / 2 then
-                self._star_page = 2
+            if y < math.floor(52 * L.scale) then
+                if x < L.w / 2 then
+                    self._star_page = 2
+                else
+                    self.settings.star_labels =
+                        not self.settings.star_labels
+                    self:_save_settings()
+                end
                 UIManager:setDirty(self, "full")
             end
             return true
@@ -2267,6 +2273,11 @@ function Frame:_paint_solar(bb, L)
         math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
     draw_text_fit(bb, "太陽系　3/3", L.w / 2, math.floor(10 * L.scale),
         math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
+    local show_labels = self.settings.star_labels
+    local toggle = "文字 " .. (show_labels and "ON" or "OFF")
+    local tw = text_width(toggle, math.floor(20 * L.scale), true)
+    draw_text(bb, toggle, L.w - tw.w - math.floor(28 * L.scale),
+        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
     local jd = Astronomy.jd_from_unix(os.time())
     local cx = math.floor(L.w * 0.42)
     local cy = nav_h + math.floor((L.content_h - nav_h) / 2)
@@ -2303,8 +2314,10 @@ function Frame:_paint_solar(bb, L)
             math.max(0, sun_r * sun_r - dy * dy)))
         bb:paintRect(cx - half, cy + dy, half * 2, 1, T.fg)
     end
-    draw_text_fit(bb, "太陽", cx, cy + sun_r + math.floor(8 * L.scale),
-        math.floor(80 * L.scale), math.floor(15 * L.scale), true, T.fg)
+    if show_labels then
+        draw_text_fit(bb, "太陽", cx, cy + sun_r + math.floor(8 * L.scale),
+            math.floor(80 * L.scale), math.floor(15 * L.scale), true, T.fg)
+    end
     -- Planets with names; list on the right with distance.
     local info_x = math.floor(L.w * 0.80)
     local info_w = L.w - info_x - math.floor(28 * L.scale)
@@ -2332,9 +2345,11 @@ function Frame:_paint_solar(bb, L)
                     math.floor(y2 + r * 0.55 * math.sin(a)), 2, 2, T.fg)
             end
         end
-        draw_text(bb, pos.name_ja, x + r + 8,
-            y2 - math.floor(12 * L.scale),
-            math.floor(15 * L.scale), true, T.fg)
+        if show_labels then
+            draw_text(bb, pos.name_ja, x + r + 8,
+                y2 - math.floor(12 * L.scale),
+                math.floor(15 * L.scale), true, T.fg)
+        end
         draw_text(bb, pos.name_ja, info_x, y,
             math.floor(17 * L.scale), false, T.fg)
         local dist = string.format("%.2f AU", pos.r)
