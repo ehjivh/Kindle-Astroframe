@@ -223,7 +223,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.17.0")
+    info[1].label == "astroframe" and info[1].value == "v0.17.1")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -386,8 +386,11 @@ screen.shot_path = nil
 frame:onTwoFingerTap({})
 check("two finger tap screenshot", screen.shot_path ~= nil)
 
--- Tap close button (8th of 8).
+-- Tap close button (8th of 8): confirmation dialog first.
 frame:onTap({ pos = { x = math.floor(1448 * 7.5 / 8), y = L.content_h + 10 } })
+check("close dialog shown", frame.closed ~= true
+    and ui_manager.shown[#ui_manager.shown].ok_callback ~= nil)
+ui_manager.shown[#ui_manager.shown].ok_callback()
 check("frame closed", frame.closed == true)
 check("rotation restored", screen:getRotationMode() == 0)
 check("keepalive restored", plugin_share.keepalive == nil)

@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.17.0"
+local VERSION = "0.17.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -564,7 +564,12 @@ function Frame:onTap(ges)
         local button = idx and BUTTONS[idx]
         if not button then return true end
         if button.id == "close" then
-            self:close()
+            UIManager:show(ConfirmBox:new{
+                text = "星空フォトフレームを終了しますか？",
+                ok_text = "終了する",
+                cancel_text = "やめる",
+                ok_callback = function() self:close() end,
+            })
         else
             self:show_screen(button.id)
         end
@@ -1549,7 +1554,12 @@ function Frame:_paint_astro(bb, L)
     local margin = math.floor(56 * L.scale)
     local col_w = math.floor((L.w - margin * 2) / 2)
     local y = math.floor(40 * L.scale)
-    local d = draw_text_fit(bb, "天文情報  " .. profile.label,
+    local weekdays = { "日", "月", "火", "水", "木", "金", "土" }
+    local now_t = os.date("*t", now)
+    local d = draw_text_fit(bb, string.format(
+        "%d年%d月%d日（%s）　天文情報（%s）",
+        now_t.year, now_t.month, now_t.day,
+        weekdays[now_t.wday], profile.label),
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
     y = y + d.h + math.floor(18 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
@@ -1647,7 +1657,7 @@ function Frame:_paint_astro(bb, L)
         local my = math.max(ly, ry) + math.floor(64 * L.scale)
         bb:paintRect(margin, my - math.floor(18 * L.scale),
             L.w - margin * 2, 2, T.line)
-        draw_text(bb, "流星群（出現期間中）", margin, my,
+        draw_text(bb, "主な流星群", margin, my,
             math.floor(22 * L.scale), true)
         my = my + math.floor(52 * L.scale)
         for i, shower in ipairs(showers) do
