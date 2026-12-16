@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.20.0"
+local VERSION = "0.20.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -283,6 +283,7 @@ function Frame:init()
     })
 
     self:_start_keep_awake()
+    self:_apply_screensaver()
     self:_schedule_minute_tick()
     self:_schedule_photo_tick()
     self:_phase5_tick()
@@ -346,6 +347,32 @@ function Frame:_start_keep_awake()
         os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1")
     end
     self._keep_awake = true
+end
+
+-- While sleep is allowed, KOReader's sleep screen would replace the
+-- dashboard with the Kindle screensaver image. Switch it to
+-- "leave screen as-is" (screensaver_type = "disable") and restore
+-- the previous setting afterwards.
+function Frame:_apply_screensaver()
+    if not G_reader_settings then return end
+    local sleep_allowed = self.settings:get("ultra_low_power")
+        or self.settings:get("power_mode") == "battery"
+    if sleep_allowed then
+        if self._prev_screensaver_type == nil then
+            self._prev_screensaver_type =
+                G_reader_settings:readSetting("screensaver_type")
+                or false
+            G_reader_settings:saveSetting("screensaver_type", "disable")
+        end
+    elseif self._prev_screensaver_type ~= nil then
+        local prev = self._prev_screensaver_type
+        self._prev_screensaver_type = nil
+        if prev then
+            G_reader_settings:saveSetting("screensaver_type", prev)
+        else
+            G_reader_settings:delSetting("screensaver_type")
+        end
+    end
 end
 
 function Frame:_stop_keep_awake()
@@ -795,6 +822,15 @@ function Frame:close()
     self:_cancel_rtc_wake()
     self:_restore_frontlight()
     self:_stop_keep_awake()
+    if self._prev_screensaver_type ~= nil and G_reader_settings then
+        local prev = self._prev_screensaver_type
+        self._prev_screensaver_type = nil
+        if prev then
+            G_reader_settings:saveSetting("screensaver_type", prev)
+        else
+            G_reader_settings:delSetting("screensaver_type")
+        end
+    end
     self:_free_photo_widget()
     UIManager:close(self)
     if self.on_close then
@@ -809,6 +845,15 @@ function Frame:onCloseWidget()
     self:_cancel_rtc_wake()
     self:_restore_frontlight()
     self:_stop_keep_awake()
+    if self._prev_screensaver_type ~= nil and G_reader_settings then
+        local prev = self._prev_screensaver_type
+        self._prev_screensaver_type = nil
+        if prev then
+            G_reader_settings:saveSetting("screensaver_type", prev)
+        else
+            G_reader_settings:delSetting("screensaver_type")
+        end
+    end
     self:_free_photo_widget()
 end
 
@@ -3228,6 +3273,7 @@ function Frame:_tap_settings(x, y, L)
             self:_stop_keep_awake()
         end
         self:_schedule_rtc_wake()
+        self:_apply_screensaver()
     elseif id == "rotation" then
         local rot = st:get("rotation") == "clockwise"
             and "counter" or "clockwise"
@@ -3261,6 +3307,7 @@ function Frame:_tap_settings(x, y, L)
         end
         self:_apply_night_dim()
         self:_schedule_rtc_wake()
+        self:_apply_screensaver()
     end
     UIManager:setDirty(self, "full")
 end
