@@ -259,6 +259,20 @@ function Astronomy.planet_position(planet, jd)
     }
 end
 
+-- Heliocentric ecliptic coordinates (AU), including Earth.
+function Astronomy.heliocentric(planet, jd)
+    local el = PLANET_ELEMENTS[planet]
+    if not el then error("unknown planet: " .. tostring(planet)) end
+    local x, y, z = heliocentric_xyz(planet, jd)
+    return {
+        x = x, y = y, z = z,
+        r = math.sqrt(x * x + y * y + z * z),
+        lon = norm360(math.deg(atan2(y, x))),
+        a = el.a,
+        name_ja = el.ja,
+    }
+end
+
 function Astronomy.planet_keys()
     return { "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune" }
 end

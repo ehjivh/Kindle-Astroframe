@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.17.2"
+local VERSION = "0.18.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -581,8 +581,15 @@ function Frame:onTap(ges)
     end
     if self.screen_id == "starchart" then
         if self._star_page == 2 then
+            if y < math.floor(52 * L.scale) then
+                self._star_page = x < L.w / 2 and 1 or 3
+                UIManager:setDirty(self, "full")
+            end
+            return true
+        end
+        if self._star_page == 3 then
             if y < math.floor(52 * L.scale) and x < L.w / 2 then
-                self._star_page = 1
+                self._star_page = 2
                 UIManager:setDirty(self, "full")
             end
             return true
@@ -711,15 +718,17 @@ function Frame:onSwipe(ges)
         return self:_take_screenshot()
     end
     if ges.direction == "west" then
-        if self.screen_id == "starchart" and self._star_page ~= 2 then
-            self._star_page = 2
+        if self.screen_id == "starchart"
+            and (self._star_page or 1) < 3 then
+            self._star_page = (self._star_page or 1) + 1
             UIManager:setDirty(self, "full")
         else
             self:show_screen(Logic.cycle_screen(self.screen_id, 1))
         end
     elseif ges.direction == "east" then
-        if self.screen_id == "starchart" and self._star_page == 2 then
-            self._star_page = 1
+        if self.screen_id == "starchart"
+            and (self._star_page or 1) > 1 then
+            self._star_page = self._star_page - 1
             UIManager:setDirty(self, "full")
         else
             self:show_screen(Logic.cycle_screen(self.screen_id, -1))
@@ -1776,8 +1785,7 @@ function Frame:_paint_weather(bb, L)
         end
         local band_h = math.floor(60 * L.scale)
         bb:paintRect(margin, y, L.w - margin * 2, band_h, T.fg)
-        local warn_text = profile.municipality .. "："
-            .. table.concat(names, "・")
+        local warn_text = table.concat(names, "・")
         local warn_size = math.floor(21 * L.scale)
         local warn_h = text_width(warn_text, warn_size, true).h
         draw_text_fit(bb, warn_text, L.w / 2,
@@ -2058,7 +2066,11 @@ function Frame:_paint_ecliptic(bb, L)
     local nav_h = math.floor(52 * L.scale)
     draw_text(bb, "‹ 今の空", math.floor(28 * L.scale),
         math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
-    draw_text_fit(bb, "黄道図　2/2", L.w / 2, math.floor(10 * L.scale),
+    local next_label = "太陽系 ›"
+    local nw = text_width(next_label, math.floor(20 * L.scale), true)
+    draw_text(bb, next_label, L.w - nw.w - math.floor(28 * L.scale),
+        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+    draw_text_fit(bb, "黄道図　2/3", L.w / 2, math.floor(10 * L.scale),
         math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
     local margin = math.floor(64 * L.scale)
     local gap = math.floor(14 * L.scale)
@@ -2245,6 +2257,97 @@ function Frame:_paint_ecliptic(bb, L)
     end
 end
 
+-- Solar system page (star tab page 3): heliocentric ecliptic plane
+-- seen from north, orbit radii scaled by sqrt(a) so Neptune fits.
+function Frame:_paint_solar(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local nav_h = math.floor(52 * L.scale)
+    draw_text(bb, "‹ 黄道図", math.floor(28 * L.scale),
+        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+    draw_text_fit(bb, "太陽系　3/3", L.w / 2, math.floor(10 * L.scale),
+        math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
+    local jd = Astronomy.jd_from_unix(os.time())
+    local cx = math.floor(L.w * 0.42)
+    local cy = nav_h + math.floor((L.content_h - nav_h) / 2)
+    local max_r = math.floor(math.min(L.content_h - nav_h,
+        L.w * 0.80) / 2 - 30 * L.scale)
+    local function orbit_px(a)
+        return max_r * math.sqrt(a / 30.1)
+    end
+    local planets = {
+        { key = "mercury", size = 5 },
+        { key = "venus", size = 8 },
+        { key = "earth", size = 8 },
+        { key = "mars", size = 7 },
+        { key = "jupiter", size = 15 },
+        { key = "saturn", size = 13, ring = true },
+        { key = "uranus", size = 10 },
+        { key = "neptune", size = 10 },
+    }
+    -- Orbits
+    for _, planet in ipairs(planets) do
+        local pos = Astronomy.heliocentric(planet.key, jd)
+        local rr = orbit_px(pos.a)
+        for i = 0, 360 do
+            local a = math.rad(i)
+            bb:paintRect(cx + math.floor(rr * math.cos(a)),
+                cy + math.floor(rr * math.sin(a)), 2, 2, T.line)
+        end
+        planet.pos = pos
+    end
+    -- Sun (no glow: e-ink)
+    local sun_r = math.floor(16 * L.scale)
+    for dy = -sun_r, sun_r do
+        local half = math.floor(math.sqrt(
+            math.max(0, sun_r * sun_r - dy * dy)))
+        bb:paintRect(cx - half, cy + dy, half * 2, 1, T.fg)
+    end
+    draw_text_fit(bb, "太陽", cx, cy + sun_r + math.floor(8 * L.scale),
+        math.floor(80 * L.scale), math.floor(15 * L.scale), true, T.fg)
+    -- Planets with names; list on the right with distance.
+    local info_x = math.floor(L.w * 0.80)
+    local info_w = L.w - info_x - math.floor(28 * L.scale)
+    local y = nav_h + math.floor(40 * L.scale)
+    draw_text_fit(bb, os.date("%Y/%m/%d"), info_x + info_w / 2, y,
+        info_w, math.floor(18 * L.scale), false, T.sub)
+    y = y + math.floor(56 * L.scale)
+    for _, planet in ipairs(planets) do
+        local pos = planet.pos
+        local rp = orbit_px(pos.r)
+        local lon = math.rad(pos.lon)
+        local x = cx + rp * math.cos(lon)
+        local y2 = cy - rp * math.sin(lon)
+        local r = math.floor(planet.size * L.scale)
+        for dy = -r, r do
+            local half = math.floor(math.sqrt(
+                math.max(0, r * r - dy * dy)))
+            bb:paintRect(math.floor(x - half), math.floor(y2 + dy),
+                half * 2, 1, T.fg)
+        end
+        if planet.ring then
+            for i = 0, 360, 2 do
+                local a = math.rad(i)
+                bb:paintRect(math.floor(x + r * 1.9 * math.cos(a)),
+                    math.floor(y2 + r * 0.55 * math.sin(a)), 2, 2, T.fg)
+            end
+        end
+        draw_text(bb, pos.name_ja, x + r + 8,
+            y2 - math.floor(12 * L.scale),
+            math.floor(15 * L.scale), true, T.fg)
+        draw_text(bb, pos.name_ja, info_x, y,
+            math.floor(17 * L.scale), false, T.fg)
+        local dist = string.format("%.2f AU", pos.r)
+        local dw = text_width(dist, math.floor(17 * L.scale), false)
+        draw_text(bb, dist, info_x + info_w - dw.w, y,
+            math.floor(17 * L.scale), false, T.sub)
+        y = y + math.floor(48 * L.scale)
+    end
+    draw_text_fit(bb, "軌道半径は√a比例", info_x + info_w / 2,
+        y + math.floor(10 * L.scale), info_w,
+        math.floor(13 * L.scale), false, T.faint)
+end
+
 function Frame:_paint_star(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
@@ -2282,7 +2385,7 @@ function Frame:_paint_star(bb, L)
     draw_text(bb, "黄道図 ›", info_x + math.floor(22 * L.scale),
         sl.nav_y + math.floor(20 * L.scale), math.floor(20 * L.scale),
         true, T.fg)
-    local page = "1/2"
+    local page = "1/3"
     local pw = text_width(page, math.floor(16 * L.scale), false)
     draw_text(bb, page, info_x + info_w - pw.w - math.floor(22 * L.scale),
         sl.nav_y + math.floor(24 * L.scale), math.floor(16 * L.scale),
@@ -2739,6 +2842,7 @@ function Frame:_paint_help(bb, L, sl)
             { "　文字と星座線は右側の行タップで切替。", false },
             { "星図2ページ目「黄道図」：日の入30分後と", false },
             { "　日の出30分前の空を太陽の方位を中心に描く。", false },
+            { "星図3ページ目「太陽系」：惑星の現在位置。", false },
             { "長い対角スワイプ／二本指タップで撮影。", false },
             { "", false },
             { "写真の入れ方", true },
@@ -2910,6 +3014,8 @@ function Frame:paintTo(bb, x, y)
         elseif self.screen_id == "starchart" then
             if self._star_page == 2 then
                 self:_paint_ecliptic(bb, L)
+            elseif self._star_page == 3 then
+                self:_paint_solar(bb, L)
             else
                 self:_paint_star(bb, L)
             end
