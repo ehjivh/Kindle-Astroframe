@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.14.0"
+local VERSION = "0.14.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1999,13 +1999,18 @@ end
 local UPDATE_REPO = "ehjivh/Kindle-astroframe"
 
 -- HTTPS GET following redirects manually (GitHub asset and zipball
--- URLs redirect). sink is an ltn12 sink; returns true or nil, error.
-local function https_get_follow(url, sink)
+-- URLs redirect). Returns the response body, or nil and an error.
+-- The body is collected per request: reusing one ltn12 sink across
+-- redirects fails because the first (redirect) response closes it
+-- ("attempt to use a closed file" with sink.file, seen on device).
+local function https_get_follow(url)
     local https = require("ssl.https")
+    local ltn12 = require("ltn12")
     for _ = 1, 6 do
+        local chunks = {}
         local ok, code, headers = https.request{
             url = url,
-            sink = sink,
+            sink = ltn12.sink.table(chunks),
             redirect = false,
             headers = {
                 ["User-Agent"] = "astroframe/" .. VERSION
@@ -2017,7 +2022,7 @@ local function https_get_follow(url, sink)
             return nil, tostring(code)
         end
         if code == 200 then
-            return true
+            return table.concat(chunks)
         end
         local location = headers
             and (headers.location or headers.Location)
@@ -2050,13 +2055,10 @@ function Frame:_check_update()
 end
 
 function Frame:_check_update_now()
-        local ltn12 = require("ltn12")
-        local chunks = {}
-        local ok, err = https_get_follow(
+        local body, err = https_get_follow(
             "https://api.github.com/repos/" .. UPDATE_REPO
-                .. "/releases/latest",
-            ltn12.sink.table(chunks))
-        if not ok then
+                .. "/releases/latest")
+        if not body then
             UIManager:show(InfoMessage:new{
                 text = "アップデート確認に失敗しました\n"
                     .. tostring(err)
@@ -2064,7 +2066,7 @@ function Frame:_check_update_now()
             })
             return
         end
-        local release = Logic.parse_release(table.concat(chunks))
+        local release = Logic.parse_release(body)
         if not release then
             UIManager:show(InfoMessage:new{
                 text = "リリース情報を読み取れませんでした",
@@ -2112,7 +2114,6 @@ function Frame:_apply_update(release)
 end
 
 function Frame:_apply_update_now(release)
-        local ltn12 = require("ltn12")
         local base = DataStorage:getFullDataDir()
         local zip_path = base .. "/astroframe_update.zip"
         local tmp_dir = base .. "/astroframe_update_tmp"
@@ -2124,18 +2125,18 @@ function Frame:_apply_update_now(release)
                     .. "\n現在の版はそのままです。",
             })
         end
+        local body, err = https_get_follow(release.url)
+        if not body then
+            fail("ダウンロード失敗: " .. tostring(err))
+            return
+        end
         local file = io.open(zip_path, "wb")
         if not file then
             fail("保存先を開けません")
             return
         end
-        local ok, err = https_get_follow(release.url,
-            ltn12.sink.file(file))
-        if not ok then
-            os.remove(zip_path)
-            fail("ダウンロード失敗: " .. tostring(err))
-            return
-        end
+        file:write(body)
+        file:close()
         os.execute(string.format(
             "rm -rf '%s' && mkdir -p '%s' && unzip -o -q '%s' -d '%s'",
             tmp_dir, tmp_dir, zip_path, tmp_dir))
