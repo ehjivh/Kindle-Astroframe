@@ -47,6 +47,7 @@ local screen = {
     DEVICE_ROTATED_UPSIDE_DOWN = 2,
     DEVICE_ROTATED_COUNTER_CLOCKWISE = 3,
 }
+function screen:shot(path) self.shot_path = path return true end
 function screen:getWidth() return self._w end
 function screen:getHeight() return self._h end
 function screen:getRotationMode() return self._rotation end
@@ -198,7 +199,8 @@ function bb:paintRect() self.rects = self.rects + 1 end
 for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart" }) do
     frame:show_screen(id)
     frame:paintTo(bb, 0, 0)
-    check("paint " .. id, frame.screen_id == id)
+    check("paint " .. id, frame.screen_id == id
+        and frame.last_paint_error == nil)
 end
 check("paint drew rects", bb.rects > 0)
 
@@ -224,6 +226,15 @@ frame:onSwipe({ direction = "west" })
 check("swipe west to calendar", frame.screen_id == "calendar")
 frame:onSwipe({ direction = "east" })
 check("swipe east back home", frame.screen_id == "home")
+
+-- Diagonal swipe and two-finger tap take a screenshot with a path.
+frame:onSwipe({ direction = "northeast" })
+check("diagonal swipe screenshot",
+    screen.shot_path ~= nil
+    and screen.shot_path:find("/screenshots/astroframe_") ~= nil)
+screen.shot_path = nil
+frame:onTwoFingerTap({})
+check("two finger tap screenshot", screen.shot_path ~= nil)
 
 -- Tap close button (8th of 8).
 frame:onTap({ pos = { x = math.floor(1448 * 7.5 / 8), y = L.content_h + 10 } })

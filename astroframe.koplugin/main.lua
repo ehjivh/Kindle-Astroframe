@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.5.0"
+local VERSION = "0.5.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -216,6 +216,12 @@ function Frame:init()
             screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
             handler = function(ges) return self:onSwipe(ges) end,
         },
+        {
+            id = "astroframe_two_finger_tap",
+            ges = "two_finger_tap",
+            screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+            handler = function(ges) return self:onTwoFingerTap(ges) end,
+        },
     })
 
     self:_start_keep_awake()
@@ -388,21 +394,43 @@ function Frame:onHold(ges)
     return true
 end
 
+-- Screenshot to koreader/screenshots/, the same place KOReader's own
+-- Screenshoter uses. Screen:shot() requires an explicit filename and
+-- returns ok, err; calling it with no argument fails silently, which is
+-- why the v0.4.0/v0.5.0 diagonal swipe appeared to do nothing.
+function Frame:_take_screenshot()
+    local dir = DataStorage:getFullDataDir() .. "/screenshots"
+    os.execute('mkdir -p "' .. dir .. '"')
+    local path = os.date(dir .. "/astroframe_%Y-%m-%d_%H%M%S.png")
+    local ok, err = Screen:shot(path)
+    if ok then
+        UIManager:show(InfoMessage:new{
+            text = "スクリーンショットを保存しました\n" .. path,
+            timeout = 3,
+        })
+    else
+        UIManager:show(InfoMessage:new{
+            text = "スクリーンショットに失敗しました\n" .. tostring(err),
+            timeout = 5,
+        })
+    end
+    return true
+end
+
+function Frame:onTwoFingerTap(ges)
+    return self:_take_screenshot()
+end
+
 function Frame:onSwipe(ges)
     local diagonal = ges.direction == "northeast"
         or ges.direction == "northwest"
         or ges.direction == "southeast"
         or ges.direction == "southwest"
-    if diagonal and (ges.distance or 0) > Screen:getWidth() * 0.45 then
-        -- Long diagonal swipe: screenshot, like KOReader's own gesture.
-        local ok = pcall(function() Screen:shot() end)
-        if ok then
-            UIManager:show(InfoMessage:new{
-                text = "スクリーンショットを保存しました",
-                timeout = 2,
-            })
-        end
-        return true
+    if diagonal then
+        -- Diagonal swipe: screenshot. Diagonal swipes have no other
+        -- meaning in this UI, so no length threshold is applied; a
+        -- threshold on ges.distance proved unreliable on device.
+        return self:_take_screenshot()
     end
     if ges.direction == "west" then
         self:show_screen(Logic.cycle_screen(self.screen_id, 1))
@@ -794,7 +822,7 @@ function Frame:_paint_calendar(bb, L)
         -- Moon phase marker on the quarter days.
         local jd = Astronomy.jd_from_unix(os.time{
             year = year, month = month, day = day, hour = 12 })
-        local age = Astronomy.moon_phase(jd).age
+        local age = Astronomy.moon_phase(jd).age_days
         local marker
         if age < 0.75 or age > 28.78 then marker = "新月"
         elseif math.abs(age - 7.38) < 0.75 then marker = "上弦"
@@ -1307,6 +1335,7 @@ function Frame:paintTo(bb, x, y)
         end
         self:_paint_button_bar(bb, L)
     end)
+    self.last_paint_error = ok and nil or err
     if not ok then
         logger.err("astroframe: paint failed:", err)
         pcall(function()
@@ -1314,8 +1343,9 @@ function Frame:paintTo(bb, x, y)
             bb:paintRect(0, 0, L.w, L.h, Blitbuffer.COLOR_WHITE)
             draw_text_centered(bb, "astroframe: 描画エラー", L.w / 2,
                 math.floor(L.h / 2 - 60 * L.scale), math.floor(44 * L.scale), true)
-            draw_text_centered(bb, tostring(err), L.w / 2,
-                math.floor(L.h / 2), math.floor(26 * L.scale))
+            draw_text_fit(bb, tostring(err), L.w / 2,
+                math.floor(L.h / 2), L.w - math.floor(80 * L.scale),
+                math.floor(26 * L.scale))
             draw_text_centered(bb, "電源ボタン長押しではなく、KOReaderを再起動してください",
                 L.w / 2, math.floor(L.h / 2 + 60 * L.scale),
                 math.floor(26 * L.scale))
