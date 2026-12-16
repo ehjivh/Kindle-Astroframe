@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.13.2"
+local VERSION = "0.13.3"
 
 local DEFAULTS = {
     profile_id = "home",

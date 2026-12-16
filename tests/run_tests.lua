@@ -24,6 +24,16 @@ local function eq(name, got, want)
         got == want)
 end
 
+-- All Logic functions must exist at load time, before any other call
+-- (regression: parse_release was once nested inside cycle_screen and
+-- only defined after a swipe, breaking update check on device).
+for _, fn in ipairs({ "format_time", "cycle_screen", "auto_screen",
+    "compare_versions", "parse_release", "shuffled",
+    "holidays_in_month" }) do
+    check("Logic." .. fn .. " defined at load",
+        type(Logic[fn]) == "function")
+end
+
 -- Time / date formatting
 eq("format_time", Logic.format_time({ hour = 9, min = 5 }), "09:05")
 eq("format_time midnight", Logic.format_time({ hour = 0, min = 0 }), "00:00")
