@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.9.0"
+local VERSION = "0.10.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -48,6 +48,7 @@ local DEFAULTS = {
     rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
     autostart = false,
     theme = "dark", -- "dark" or "light"
+    home_content = "photo", -- "photo" or "star"
     clock_analog = false,
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
@@ -488,7 +489,8 @@ function Frame:onTap(ges)
         UIManager:setDirty(self, "full")
         return true
     end
-    if self.screen_id == "home" then
+    if self.screen_id == "home"
+        and self.settings:get("home_content") ~= "star" then
         self:advance_photo()
     end
     return true
@@ -775,7 +777,13 @@ end
 function Frame:_paint_home(bb, L)
     local T = self:_theme()
     local photo_w = math.floor(L.w * 0.62)
-    if not self:_paint_photo(bb, 0, 0, photo_w, L.content_h) then
+    if self.settings:get("home_content") == "star" then
+        bb:paintRect(0, 0, photo_w, L.content_h, T.bg)
+        local radius = math.floor(math.min(photo_w, L.content_h) / 2
+            - 62 * L.scale)
+        self:_paint_star_chart(bb, L, photo_w / 2, L.content_h / 2,
+            radius)
+    elseif not self:_paint_photo(bb, 0, 0, photo_w, L.content_h) then
         self:_paint_no_photo(bb, 0, 0, photo_w, L.content_h, L)
     end
     -- Right panel: black, white text.
@@ -907,12 +915,13 @@ function Frame:_paint_calendar(bb, L)
         local cy = y + row_h * row
         local is_today = offset == 0 and day == now.day
         if is_today then
-            local r = math.floor(34 * L.scale)
+            local r = math.floor(36 * L.scale)
+            local ccx = cx - math.floor(5 * L.scale)
+            local ccy = cy + math.floor(38 * L.scale)
             for dy = -r, r do
                 local half = math.floor(math.sqrt(
                     math.max(0, r * r - dy * dy)))
-                bb:paintRect(cx - half, cy + math.floor(30 * L.scale) + dy,
-                    half * 2, 1, T.fg)
+                bb:paintRect(ccx - half, ccy + dy, half * 2, 1, T.fg)
             end
         end
         local color = T.fg
@@ -1029,10 +1038,10 @@ function Frame:_best_window(profile, year, month, day)
         end
     end
     local lo, hi = best_i, best_i
-    while lo > 1 and steps[lo - 1].score >= best_score - 0.6 do
+    while lo > 1 and steps[lo - 1].score >= best_score - 0.3 do
         lo = lo - 1
     end
-    while hi < #steps and steps[hi + 1].score >= best_score - 0.6 do
+    while hi < #steps and steps[hi + 1].score >= best_score - 0.3 do
         hi = hi + 1
     end
     local hourly = {}
@@ -1046,6 +1055,7 @@ function Frame:_best_window(profile, year, month, day)
         score = best_score,
         illum = steps[best_i].illum,
         moon_alt = steps[best_i].moon_alt,
+        start_moon_alt = steps[lo].moon_alt,
         hourly = hourly,
     }
 end
@@ -1119,7 +1129,7 @@ function Frame:_paint_calendar_day(bb, L)
     local reason
     if best.score < 1 then
         reason = "この夜は条件が厳しい（月明かり・薄明）"
-    elseif best.moon_alt < 0 and best.illum > 0.3 then
+    elseif best.start_moon_alt < 0 and best.illum > 0.3 then
         reason = "天文薄明の終了後で、月も沈んでいる時間帯"
     elseif best.illum < 0.15 then
         reason = "新月に近く、月明かりが少ない夜"
@@ -1179,10 +1189,13 @@ function Frame:_paint_calendar_day(bb, L)
         end
     end
     ry = ry + math.floor(8 * L.scale)
-    d = draw_text_fit(bb, string.format("%sに見える惑星：%s",
-        os.date("%H:%M", best.best_ts),
-        #visible > 0 and table.concat(visible, "、") or "なし"),
-        rx + rw / 2, ry, rw, math.floor(18 * L.scale), false, T.sub)
+    d = draw_text_fit(bb, string.format("%sに見える惑星",
+        os.date("%H:%M", best.best_ts)),
+        rx + rw / 2, ry, rw, math.floor(18 * L.scale), true, T.sub)
+    ry = ry + d.h + math.floor(8 * L.scale)
+    draw_text_fit(bb,
+        #visible > 0 and table.concat(visible, "、") or "なし",
+        rx + rw / 2, ry, rw, math.floor(17 * L.scale), false, T.sub)
     draw_text_fit(bb, "タップでカレンダーへ戻る（天気は含まない）",
         L.w / 2, L.content_h - math.floor(52 * L.scale),
         L.w - margin * 2, math.floor(14 * L.scale), false, T.faint)
@@ -1199,50 +1212,83 @@ function Frame:_paint_clock(bb, L)
     local footer = string.format("%s  月齢 %.1f  %s",
         self:_profile().label, phase.age_days, phase.phase_name_ja)
     if self.settings:get("clock_analog") then
-        local cy = math.floor(L.content_h * 0.44)
-        local r = math.floor(math.min(L.content_h * 0.36, L.w * 0.30))
-        local function hand(angle_deg, len, width, color)
-            local a = math.rad(angle_deg - 90)
-            local steps = math.max(1, math.floor(len))
-            for i = 0, steps do
-                local f = i / steps
-                bb:paintRect(
-                    math.floor(cx + len * f * math.cos(a) - width / 2),
-                    math.floor(cy + len * f * math.sin(a) - width / 2),
-                    width, width, color)
+        -- Wall-clock style: rim, minute ticks, large numerals,
+        -- thick hands. No radial spokes, no second hand (the
+        -- display updates once a minute).
+        local cy = math.floor(L.content_h * 0.42)
+        local r = math.floor(math.min(L.content_h * 0.35, L.w * 0.30))
+        local function disc(cx0, cy0, rr, color)
+            for dy = -rr, rr do
+                local half = math.floor(math.sqrt(
+                    math.max(0, rr * rr - dy * dy)))
+                bb:paintRect(cx0 - half, cy0 + dy, half * 2, 1, color)
             end
         end
-        for i = 0, 359 do
-            local a = math.rad(i)
-            bb:paintRect(cx + math.floor(r * math.cos(a)),
-                cy + math.floor(r * math.sin(a)), 3, 3, T.faint)
+        -- Rim: two concentric rings.
+        for i = 0, 719 do
+            local a = math.rad(i / 2)
+            for _, rr in ipairs({ r, r - math.floor(6 * L.scale) }) do
+                bb:paintRect(cx + math.floor(rr * math.cos(a)) - 2,
+                    cy + math.floor(rr * math.sin(a)) - 2, 4, 4, T.fg)
+            end
+        end
+        -- Minute ticks; hour ticks are longer and thicker.
+        for minute = 0, 59 do
+            local a = math.rad(minute * 6 - 90)
+            local is_hour = minute % 5 == 0
+            local inner = r - math.floor((is_hour and 34 or 20) * L.scale)
+            local outer = r - math.floor(14 * L.scale)
+            local wdt = is_hour and math.max(4, math.floor(8 * L.scale))
+                or math.max(2, math.floor(3 * L.scale))
+            local steps = math.max(1, outer - inner)
+            for i = 0, steps do
+                local rr = inner + (outer - inner) * i / steps
+                bb:paintRect(
+                    math.floor(cx + rr * math.cos(a) - wdt / 2),
+                    math.floor(cy + rr * math.sin(a) - wdt / 2),
+                    wdt, wdt, T.fg)
+            end
         end
         for hour = 1, 12 do
             local a = math.rad(hour * 30 - 90)
             local label = tostring(hour)
-            local dimen = text_width(label, math.floor(24 * L.scale), true)
+            local dimen = text_width(label, math.floor(40 * L.scale), true)
             draw_text(bb, label,
-                cx + math.floor((r - 52 * L.scale) * math.cos(a)
+                cx + math.floor((r - 88 * L.scale) * math.cos(a)
                     - dimen.w / 2),
-                cy + math.floor((r - 52 * L.scale) * math.sin(a)
-                    - 20 * L.scale),
-                math.floor(24 * L.scale), true, T.fg)
-            hand(hour * 30, r - math.floor(8 * L.scale), 3, T.faint)
+                cy + math.floor((r - 88 * L.scale) * math.sin(a)
+                    - 34 * L.scale),
+                math.floor(40 * L.scale), true, T.fg)
         end
-        local hour_angle = (t.hour % 12 + t.min / 60) * 30
-        local min_angle = (t.min + t.sec / 60) * 6
-        hand(hour_angle, r * 0.52, math.max(4, math.floor(10 * L.scale)),
-            T.fg)
-        hand(min_angle, r * 0.78, math.max(3, math.floor(7 * L.scale)),
-            T.fg)
-        local dot = math.floor(12 * L.scale)
-        bb:paintRect(cx - dot / 2, cy - dot / 2, dot, dot, T.fg)
-        local y = cy + r + math.floor(36 * L.scale)
+        -- Tapered hands: width shrinks toward the tip, with a
+        -- short counter-tail behind the centre.
+        local function hand(angle_deg, len, base_w)
+            local a = math.rad(angle_deg - 90)
+            local tail = math.floor(len * 0.18)
+            local steps = math.max(1, math.floor(len + tail))
+            for i = 0, steps do
+                local dist = -tail + (len + tail) * i / steps
+                local frac = math.max(0, dist) / len
+                local wdt = math.max(3,
+                    math.floor(base_w * (1 - 0.55 * frac)))
+                bb:paintRect(
+                    math.floor(cx + dist * math.cos(a) - wdt / 2),
+                    math.floor(cy + dist * math.sin(a) - wdt / 2),
+                    wdt, wdt, T.fg)
+            end
+        end
+        hand((t.hour % 12 + t.min / 60) * 30, r * 0.50,
+            math.floor(26 * L.scale))
+        hand((t.min + t.sec / 60) * 6, r * 0.76,
+            math.floor(20 * L.scale))
+        disc(cx, cy, math.floor(14 * L.scale), T.fg)
+        disc(cx, cy, math.floor(5 * L.scale), T.bg)
+        local y = cy + r + math.floor(30 * L.scale)
         local d = draw_text_fit(bb, Logic.format_date_ja(t), cx, y, max_w,
-            math.floor(30 * L.scale), false, T.sub)
-        y = y + d.h + math.floor(14 * L.scale)
+            math.floor(28 * L.scale), false, T.sub)
+        y = y + d.h + math.floor(12 * L.scale)
         draw_text_fit(bb, footer, cx, y, max_w,
-            math.floor(22 * L.scale), false, T.faint)
+            math.floor(20 * L.scale), false, T.faint)
     else
         local y = math.floor(L.content_h * 0.24)
         local d = draw_text_fit(bb, Logic.format_time(t), cx, y, max_w,
@@ -1255,8 +1301,8 @@ function Frame:_paint_clock(bb, L)
             math.floor(24 * L.scale), false, T.faint)
     end
     draw_text_fit(bb, "タップでアナログ／デジタル切替", cx,
-        L.content_h - math.floor(52 * L.scale), max_w,
-        math.floor(14 * L.scale), false, T.faint)
+        L.content_h - math.floor(40 * L.scale), max_w,
+        math.floor(13 * L.scale), false, T.faint)
 end
 
 function Frame:_paint_astro(bb, L)
@@ -1497,24 +1543,24 @@ function Frame:_paint_weather(bb, L)
                 year = yy, month = tonumber(m), day = tonumber(dd),
                 hour = 12 }).wday
             draw_text_fit(bb, Logic.WEEKDAYS_JA[wday], cx,
-                y + math.floor(34 * L.scale), col_w - 8,
+                y + math.floor(40 * L.scale), col_w - 8,
                 math.floor(15 * L.scale), false, T.sub)
-            paint_weather_icon(bb, cx, y + math.floor(96 * L.scale),
+            paint_weather_icon(bb, cx, y + math.floor(108 * L.scale),
                 math.floor(26 * L.scale), day.code,
                 T.fg, T.bg)
             draw_text_fit(bb, Weather.code_label(day.code), cx,
-                y + math.floor(132 * L.scale), col_w - 8,
+                y + math.floor(148 * L.scale), col_w - 8,
                 math.floor(15 * L.scale))
             draw_text_fit(bb, day.pop and (day.pop .. "%") or "-",
-                cx, y + math.floor(164 * L.scale), col_w - 8,
+                cx, y + math.floor(182 * L.scale), col_w - 8,
                 math.floor(16 * L.scale), false, T.sub)
             draw_text_fit(bb, string.format("%s/%s℃",
                 day.temp_min and tostring(day.temp_min) or "-",
                 day.temp_max and tostring(day.temp_max) or "-"),
-                cx, y + math.floor(196 * L.scale), col_w - 8,
+                cx, y + math.floor(216 * L.scale), col_w - 8,
                 math.floor(16 * L.scale), false, T.sub)
         end
-        y = y + math.floor(240 * L.scale)
+        y = y + math.floor(262 * L.scale)
     end
 
     local fetched = weather.forecast_fetched_at
@@ -1552,13 +1598,12 @@ function Frame:_star_layout(L)
     }
 end
 
-function Frame:_paint_star(bb, L)
+-- Star chart disc centred at (cx, cy); shared by the star screen
+-- and the home screen's star mode.
+function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     local T = self:_theme()
-    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local profile = self:_profile()
     local jd = Astronomy.jd_from_unix(os.time())
-    local sl = self:_star_layout(L)
-    local cx, cy, radius = sl.cx, sl.cy, sl.radius
     local show_labels = self.settings:get("star_labels")
     local show_lines = self.settings:get("star_lines")
 
@@ -1683,6 +1728,14 @@ function Frame:_paint_star(bb, L)
         end
     end
 
+end
+
+function Frame:_paint_star(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local profile = self:_profile()
+    local sl = self:_star_layout(L)
+    self:_paint_star_chart(bb, L, sl.cx, sl.cy, sl.radius)
     local info_x, info_w = sl.info_x, sl.info_w
     local y = math.floor(70 * L.scale)
     local d = draw_text_fit(bb, "今の空", info_x + info_w / 2, y, info_w,
@@ -1726,6 +1779,8 @@ function Frame:_settings_rows()
     return {
         { id = "profile", label = "地点",
           value = self:_profile().label },
+        { id = "home_content", label = "ホーム表示",
+          value = st:get("home_content") == "star" and "星図" or "写真" },
         { id = "theme", label = "表示モード",
           value = st:get("theme") == "light" and "ライト" or "ダーク" },
         { id = "power_mode", label = "電源モード",
@@ -1754,8 +1809,8 @@ function Frame:_settings_layout(L)
     return {
         margin = margin,
         row_w = row_w,
-        top = math.floor(140 * L.scale),
-        row_h = math.floor(88 * L.scale),
+        top = math.floor(132 * L.scale),
+        row_h = math.floor(80 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -1922,6 +1977,9 @@ function Frame:_tap_settings(x, y, L)
         else
             st:set("profile_id", Profiles.next_id(st:get("profile_id")))
         end
+    elseif id == "home_content" then
+        st:set("home_content",
+            st:get("home_content") == "star" and "photo" or "star")
     elseif id == "theme" then
         st:set("theme",
             st:get("theme") == "light" and "dark" or "light")
