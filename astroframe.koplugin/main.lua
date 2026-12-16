@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.6.0"
+local VERSION = "0.7.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1362,11 +1362,100 @@ function Frame:_settings_rows()
 end
 
 function Frame:_settings_layout(L)
+    local margin = math.floor(56 * L.scale)
+    local row_w = math.floor(L.w * 0.52)
     return {
-        margin = math.floor(90 * L.scale),
+        margin = margin,
+        row_w = row_w,
         top = math.floor(150 * L.scale),
         row_h = math.floor(104 * L.scale),
+        info_x = margin + row_w + math.floor(56 * L.scale),
+        info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
+end
+
+local function shell_output(cmd)
+    local ok, out = pcall(function()
+        local pipe = io.popen(cmd .. " 2>/dev/null")
+        if not pipe then return nil end
+        local text = pipe:read("*a")
+        pipe:close()
+        return text
+    end)
+    if not ok or not out then return nil end
+    out = out:gsub("%s+$", "")
+    if out == "" then return nil end
+    return out
+end
+
+-- Device information for the settings screen. Everything is best-effort:
+-- values that cannot be read on this device are shown as unknown rather
+-- than guessed. Cached briefly because it shells out.
+function Frame:_device_info()
+    local now = os.time()
+    if self._device_info_cache
+        and now - (self._device_info_at or 0) < 10 then
+        return self._device_info_cache
+    end
+    local lines = {}
+    local function add(label, value)
+        lines[#lines + 1] = { label = label,
+            value = value or "不明" }
+    end
+    add("astroframe", "v" .. VERSION)
+    local ok_ver, koreader_ver = pcall(require, "version")
+    add("KOReader", ok_ver and tostring(koreader_ver) or nil)
+    add("端末", Device.model)
+    add("ファームウェア", Device.firmware_rev
+        or shell_output("cat /etc/prettyversion.txt"))
+    -- IPv4 addresses per interface (wlan0, plus tailscale0 when present).
+    local ip_out = shell_output("ip -4 addr show")
+        or shell_output("ifconfig")
+    local found_ip = false
+    if ip_out then
+        local iface = nil
+        for line in ip_out:gmatch("[^\n]+") do
+            local name = line:match("^%d+:%s+([%w_%-%.]+)[:@]")
+                or line:match("^([%w_%-%.]+)%s+Link")
+            if name then iface = name end
+            local addr = line:match("inet%s+(%d+%.%d+%.%d+%.%d+)")
+                or line:match("inet addr:(%d+%.%d+%.%d+%.%d+)")
+            if addr and addr ~= "127.0.0.1" then
+                add("IP (" .. (iface or "?") .. ")", addr)
+                found_ip = true
+            end
+        end
+    end
+    if not found_ip then
+        add("IPアドレス", nil)
+    end
+    local ssid = shell_output("iwgetid -r")
+        or shell_output("lipc-get-prop com.lab126.wifid ssid")
+    if ssid and #ssid <= 40 then
+        add("Wi-Fi", ssid)
+    end
+    local battery = battery_text()
+    add("電池", battery ~= "" and battery:gsub("^電池 ", "") or nil)
+    add("画面", string.format("%dx%d", Screen:getWidth(),
+        Screen:getHeight()))
+    add("写真", string.format("%d枚", self.playlist:count()))
+    local df = shell_output("df -k " .. DataStorage:getFullDataDir())
+    local avail_kb = df and tonumber(df:match("%s(%d+)%s+%d+%%%s"))
+    add("空き容量", avail_kb
+        and string.format("%.1f GB", avail_kb / 1048576) or nil)
+    local uptime = shell_output("cat /proc/uptime")
+    local up_sec = uptime and tonumber(uptime:match("^(%d+)"))
+    if up_sec then
+        local d = math.floor(up_sec / 86400)
+        local h = math.floor(up_sec % 86400 / 3600)
+        local m = math.floor(up_sec % 3600 / 60)
+        add("稼働時間", d > 0
+            and string.format("%d日%d時間", d, h)
+            or string.format("%d時間%d分", h, m))
+    end
+    self._device_info_cache = lines
+    self._device_info_at = now
+    return lines
 end
 
 function Frame:_paint_settings(bb, L)
@@ -1378,23 +1467,47 @@ function Frame:_paint_settings(bb, L)
     for i, row in ipairs(rows) do
         local y = sl.top + (i - 1) * sl.row_h
         draw_text(bb, row.label, sl.margin,
-            y + math.floor(28 * L.scale), math.floor(22 * L.scale), false)
-        local vw = text_width(row.value, math.floor(22 * L.scale), true)
-        draw_text(bb, row.value, L.w - sl.margin - vw.w,
-            y + math.floor(28 * L.scale), math.floor(22 * L.scale), true)
+            y + math.floor(28 * L.scale), math.floor(21 * L.scale), false)
+        local vw = text_width(row.value, math.floor(21 * L.scale), true)
+        draw_text(bb, row.value, sl.margin + sl.row_w - vw.w,
+            y + math.floor(28 * L.scale), math.floor(21 * L.scale), true)
         bb:paintRect(sl.margin, y + sl.row_h - 2,
-            L.w - sl.margin * 2, 2, LIGHT_GRAY)
+            sl.row_w, 2, LIGHT_GRAY)
     end
-    draw_text_fit(bb, "行をタップすると切り替わります", L.w / 2,
+    draw_text_fit(bb, "行をタップすると切り替わります",
+        sl.margin + sl.row_w / 2,
         sl.top + #rows * sl.row_h + math.floor(18 * L.scale),
-        L.w - sl.margin * 2, math.floor(15 * L.scale), false, GRAY)
+        sl.row_w, math.floor(14 * L.scale), false, GRAY)
+
+    -- Device information panel (right side).
+    local ix, iw = sl.info_x, sl.info_w
+    bb:paintRect(ix - math.floor(28 * L.scale), sl.top,
+        2, #rows * sl.row_h, LIGHT_GRAY)
+    local y = sl.top
+    local d = draw_text_fit(bb, "端末情報", ix + iw / 2, y, iw,
+        math.floor(22 * L.scale), true)
+    y = y + d.h + math.floor(20 * L.scale)
+    for _, line in ipairs(self:_device_info()) do
+        draw_text(bb, line.label, ix, y, math.floor(15 * L.scale),
+            false, GRAY)
+        local vw = text_width(line.value, math.floor(15 * L.scale), false)
+        if vw.w > iw * 0.62 then
+            draw_text_fit(bb, line.value, ix + iw - iw * 0.31, y,
+                iw * 0.62, math.floor(15 * L.scale), false)
+        else
+            draw_text(bb, line.value, ix + iw - vw.w, y,
+                math.floor(15 * L.scale), false)
+        end
+        y = y + math.floor(52 * L.scale)
+    end
 end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
     local rows = self:_settings_rows()
     local idx = math.floor((y - sl.top) / sl.row_h) + 1
-    if y < sl.top or idx < 1 or idx > #rows then
+    if y < sl.top or idx < 1 or idx > #rows
+        or x < sl.margin or x > sl.margin + sl.row_w then
         return
     end
     local id = rows[idx].id
