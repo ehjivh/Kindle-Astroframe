@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.18.1"
+local VERSION = "0.18.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -588,14 +588,16 @@ function Frame:onTap(ges)
             return true
         end
         if self._star_page == 3 then
-            if y < math.floor(52 * L.scale) then
-                if x < L.w / 2 then
-                    self._star_page = 2
-                else
-                    self.settings.star_labels =
-                        not self.settings.star_labels
-                    self:_save_settings()
-                end
+            if y < math.floor(52 * L.scale) and x < L.w / 2 then
+                self._star_page = 2
+                UIManager:setDirty(self, "full")
+                return true
+            end
+            local rect = self._solar_toggle_rect
+            if rect and x >= rect.x and x < rect.x + rect.w
+                and y >= rect.y and y < rect.y + rect.h then
+                self.settings:set("star_labels",
+                    not self.settings:get("star_labels"))
                 UIManager:setDirty(self, "full")
             end
             return true
@@ -2273,11 +2275,7 @@ function Frame:_paint_solar(bb, L)
         math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
     draw_text_fit(bb, "太陽系　3/3", L.w / 2, math.floor(10 * L.scale),
         math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
-    local show_labels = self.settings.star_labels
-    local toggle = "文字 " .. (show_labels and "ON" or "OFF")
-    local tw = text_width(toggle, math.floor(20 * L.scale), true)
-    draw_text(bb, toggle, L.w - tw.w - math.floor(28 * L.scale),
-        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+    local show_labels = self.settings:get("star_labels")
     local jd = Astronomy.jd_from_unix(os.time())
     local cx = math.floor(L.w * 0.42)
     local cy = nav_h + math.floor((L.content_h - nav_h) / 2)
@@ -2361,6 +2359,19 @@ function Frame:_paint_solar(bb, L)
     draw_text_fit(bb, "軌道半径は√a比例", info_x + info_w / 2,
         y + math.floor(10 * L.scale), info_w,
         math.floor(13 * L.scale), false, T.faint)
+    local row_y = y + math.floor(64 * L.scale)
+    local row_h = math.floor(56 * L.scale)
+    bb:paintRect(info_x, row_y, info_w, 2, T.line)
+    draw_text(bb, "文字", info_x, row_y + math.floor(12 * L.scale),
+        math.floor(17 * L.scale), false, T.fg)
+    local state = show_labels and "ON" or "OFF"
+    local sw = text_width(state, math.floor(17 * L.scale), true)
+    draw_text(bb, state, info_x + info_w - sw.w,
+        row_y + math.floor(12 * L.scale),
+        math.floor(17 * L.scale), true, T.fg)
+    bb:paintRect(info_x, row_y + row_h, info_w, 2, T.line)
+    self._solar_toggle_rect = {
+        x = info_x, y = row_y, w = info_w, h = row_h }
 end
 
 function Frame:_paint_star(bb, L)
