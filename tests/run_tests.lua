@@ -272,6 +272,23 @@ eq("auto deep night clock", Logic.auto_screen(3, 10800, 66000), "clock")
 eq("auto no dusk starchart", Logic.auto_screen(19, 68400, nil), "starchart")
 
 
+-- Update check helpers.
+eq("version newer", Logic.compare_versions("0.12.0", "0.11.0"), 1)
+eq("version older", Logic.compare_versions("v0.9.0", "0.11.0"), -1)
+eq("version equal", Logic.compare_versions("0.11.0", "v0.11.0"), 0)
+eq("version patch", Logic.compare_versions("0.11.1", "0.11.0"), 1)
+local rel = Logic.parse_release(
+    '{"tag_name":"v0.12.0","zipball_url":"https://example/zip",'
+    .. '"assets":[{"name":"astroframe.koplugin.zip",'
+    .. '"browser_download_url":"https://example/asset.zip"}]}')
+eq("release tag", rel and rel.tag, "v0.12.0")
+eq("release asset url", rel and rel.url, "https://example/asset.zip")
+local rel2 = Logic.parse_release(
+    '{"tag_name":"v0.12.0","zipball_url":"https://example/zip"}')
+eq("release zipball fallback", rel2 and rel2.url, "https://example/zip")
+eq("release invalid", Logic.parse_release("{}"), nil)
+
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)

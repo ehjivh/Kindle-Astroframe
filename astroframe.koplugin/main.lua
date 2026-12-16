@@ -17,6 +17,7 @@ local Device = require("device")
 local Font = require("ui/font")
 local Geom = require("ui/geometry")
 local ImageWidget = require("ui/widget/imagewidget")
+local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local LuaSettings = require("luasettings")
@@ -37,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.11.0"
+local VERSION = "0.12.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1914,6 +1915,187 @@ end
 -- Settings screen (reached from the button bar; location lives here now)
 --------------------------------------------------------------------------
 
+--------------------------------------------------------------------------
+-- Self-update from GitHub releases (for use after the repo is public)
+--------------------------------------------------------------------------
+
+local UPDATE_REPO = "ehjivh/Kindle-astroframe"
+
+-- HTTPS GET following redirects manually (GitHub asset and zipball
+-- URLs redirect). sink is an ltn12 sink; returns true or nil, error.
+local function https_get_follow(url, sink)
+    local https = require("ssl.https")
+    for _ = 1, 6 do
+        local ok, code, headers = https.request{
+            url = url,
+            sink = sink,
+            redirect = false,
+            headers = {
+                ["User-Agent"] = "astroframe/" .. VERSION
+                    .. " (Kindle PW3)",
+                ["Accept"] = "application/vnd.github+json",
+            },
+        }
+        if not ok then
+            return nil, tostring(code)
+        end
+        if code == 200 then
+            return true
+        end
+        local location = headers
+            and (headers.location or headers.Location)
+        if (code == 301 or code == 302 or code == 303
+            or code == 307 or code == 308) and location then
+            url = location
+        else
+            return nil, "HTTP " .. tostring(code)
+        end
+    end
+    return nil, "redirect loop"
+end
+
+function Frame:_check_update()
+    UIManager:show(InfoMessage:new{
+        text = "アップデートを確認しています…",
+        timeout = 2,
+    })
+    -- Let the message paint before the synchronous request blocks.
+    UIManager:scheduleIn(0.5, function()
+        local ltn12 = require("ltn12")
+        local chunks = {}
+        local ok, err = https_get_follow(
+            "https://api.github.com/repos/" .. UPDATE_REPO
+                .. "/releases/latest",
+            ltn12.sink.table(chunks))
+        if not ok then
+            UIManager:show(InfoMessage:new{
+                text = "アップデート確認に失敗しました\n"
+                    .. tostring(err)
+                    .. "\n（リポジトリ公開とWi-Fi接続を確認）",
+            })
+            return
+        end
+        local release = Logic.parse_release(table.concat(chunks))
+        if not release then
+            UIManager:show(InfoMessage:new{
+                text = "リリース情報を読み取れませんでした",
+            })
+            return
+        end
+        if Logic.compare_versions(release.tag, VERSION) <= 0 then
+            UIManager:show(InfoMessage:new{
+                text = string.format(
+                    "最新版です（現在 v%s、最新 %s）",
+                    VERSION, release.tag),
+            })
+            return
+        end
+        UIManager:show(ConfirmBox:new{
+            text = string.format(
+                "新しいバージョン %s があります（現在 v%s）。\n"
+                .. "ダウンロードして更新しますか？\n"
+                .. "更新後はKOReaderの再起動が必要です。",
+                release.tag, VERSION),
+            ok_text = "更新する",
+            cancel_text = "やめる",
+            ok_callback = function()
+                self:_apply_update(release)
+            end,
+        })
+    end)
+end
+
+function Frame:_apply_update(release)
+    UIManager:show(InfoMessage:new{
+        text = "ダウンロードしています…",
+        timeout = 2,
+    })
+    UIManager:scheduleIn(0.5, function()
+        local ltn12 = require("ltn12")
+        local base = DataStorage:getFullDataDir()
+        local zip_path = base .. "/astroframe_update.zip"
+        local tmp_dir = base .. "/astroframe_update_tmp"
+        local plugin_dir = base .. "/plugins/astroframe.koplugin"
+        local backup_dir = plugin_dir .. ".bak"
+        local function fail(msg)
+            UIManager:show(InfoMessage:new{
+                text = "アップデートに失敗しました\n" .. msg
+                    .. "\n現在の版はそのままです。",
+            })
+        end
+        local file = io.open(zip_path, "wb")
+        if not file then
+            fail("保存先を開けません")
+            return
+        end
+        local ok, err = https_get_follow(release.url,
+            ltn12.sink.file(file))
+        if not ok then
+            os.remove(zip_path)
+            fail("ダウンロード失敗: " .. tostring(err))
+            return
+        end
+        os.execute(string.format(
+            "rm -rf '%s' && mkdir -p '%s' && unzip -o -q '%s' -d '%s'",
+            tmp_dir, tmp_dir, zip_path, tmp_dir))
+        -- Locate astroframe.koplugin inside the archive: either at
+        -- the root (release asset) or under Kindle-astroframe-<sha>/
+        -- (source zipball).
+        local found
+        local candidates = { tmp_dir .. "/astroframe.koplugin" }
+        local ls = io.popen("ls -1 '" .. tmp_dir .. "' 2>/dev/null")
+        if ls then
+            for name in ls:lines() do
+                candidates[#candidates + 1] =
+                    tmp_dir .. "/" .. name .. "/astroframe.koplugin"
+            end
+            ls:close()
+        end
+        for _, cand in ipairs(candidates) do
+            local f = io.open(cand .. "/main.lua", "rb")
+            if f then
+                f:close()
+                found = cand
+                break
+            end
+        end
+        if not found then
+            fail("展開できませんでした（unzip不可の可能性）")
+            return
+        end
+        -- Verify the extracted version matches the release tag.
+        local meta = io.open(found .. "/_meta.lua", "rb")
+        local meta_text = meta and meta:read("*a") or ""
+        if meta then meta:close() end
+        local new_version = meta_text:match('version%s*=%s*"([^"]+)"')
+        if not new_version
+            or Logic.compare_versions(new_version, VERSION) <= 0 then
+            fail("展開した版が新しくありません")
+            return
+        end
+        -- Swap directories, keeping the previous version as .bak.
+        os.execute(string.format("rm -rf '%s'", backup_dir))
+        if not os.rename(plugin_dir, backup_dir) then
+            fail("現在のプラグインを退避できません")
+            return
+        end
+        if not os.rename(found, plugin_dir) then
+            os.rename(backup_dir, plugin_dir)
+            fail("新しいプラグインを配置できません")
+            return
+        end
+        os.execute(string.format("rm -rf '%s'", tmp_dir))
+        os.remove(zip_path)
+        UIManager:show(InfoMessage:new{
+            text = string.format(
+                "v%s へ更新しました。\n"
+                .. "KOReaderを再起動すると反映されます。\n"
+                .. "旧版は astroframe.koplugin.bak に残してあります。",
+                new_version),
+        })
+    end)
+end
+
 function Frame:_settings_rows()
     local st = self.settings
     local function onoff(v) return v and "ON" or "OFF" end
@@ -1943,6 +2125,8 @@ function Frame:_settings_rows()
           value = onoff(st:get("star_labels")) },
         { id = "star_lines", label = "星図の星座線",
           value = onoff(st:get("star_lines")) },
+        { id = "update", label = "アップデート確認",
+          value = "現在 v" .. VERSION },
         { id = "autostart", label = "KOReader起動時に自動で開く",
           value = onoff(st:get("autostart")) },
     }
@@ -1954,8 +2138,8 @@ function Frame:_settings_layout(L)
     return {
         margin = margin,
         row_w = row_w,
-        top = math.floor(124 * L.scale),
-        row_h = math.floor(68 * L.scale),
+        top = math.floor(118 * L.scale),
+        row_h = math.floor(62 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -2125,6 +2309,8 @@ function Frame:_tap_settings(x, y, L)
     elseif id == "home_content" then
         st:set("home_content",
             st:get("home_content") == "star" and "photo" or "star")
+    elseif id == "update" then
+        self:_check_update()
     elseif id == "theme" then
         st:set("theme",
             st:get("theme") == "light" and "dark" or "light")

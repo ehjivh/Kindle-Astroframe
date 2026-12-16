@@ -68,6 +68,54 @@ function Logic.auto_screen(hour, now_ts, dusk_ts)
     return "clock"
 end
 
+-- Compare dotted version strings ("0.11.0", "v0.12.0").
+-- Returns 1 if a > b, -1 if a < b, 0 if equal.
+function Logic.compare_versions(a, b)
+    local function parts(v)
+        local out = {}
+        for n in tostring(v):gsub("^v", ""):gmatch("%d+") do
+            out[#out + 1] = tonumber(n)
+        end
+        return out
+    end
+    local pa, pb = parts(a), parts(b)
+    for i = 1, math.max(#pa, #pb) do
+        local x, y = pa[i] or 0, pb[i] or 0
+        if x ~= y then
+            return x > y and 1 or -1
+        end
+    end
+    return 0
+end
+
+-- Extract tag and download URL from a GitHub releases/latest JSON
+-- body without a JSON parser. Prefers an asset named
+-- astroframe.koplugin.zip, falls back to the source zipball.
+function Logic.parse_release(json)
+    if type(json) ~= "string" then
+        return nil
+    end
+    local tag = json:match('"tag_name"%s*:%s*"([^"]+)"')
+    if not tag then
+        return nil
+    end
+    local url
+    for name, u in json:gmatch(
+        '"name"%s*:%s*"([^"]+)"[^}]-"browser_download_url"%s*:%s*"([^"]+)"') do
+        if name == "astroframe.koplugin.zip" then
+            url = u
+            break
+        end
+    end
+    if not url then
+        url = json:match('"zipball_url"%s*:%s*"([^"]+)"')
+    end
+    if not url then
+        return nil
+    end
+    return { tag = tag, url = url }
+end
+
 return Logic.SCREENS[j]
         end
     end
