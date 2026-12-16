@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.20.1"
+local VERSION = "0.20.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -353,6 +353,22 @@ end
 -- dashboard with the Kindle screensaver image. Switch it to
 -- "leave screen as-is" (screensaver_type = "disable") and restore
 -- the previous setting afterwards.
+function Frame:_set_screensaver_type(value)
+    if G_reader_settings then
+        if value then
+            G_reader_settings:saveSetting("screensaver_type", value)
+        else
+            G_reader_settings:delSetting("screensaver_type")
+        end
+    end
+    -- The Screensaver module caches the type at setup; update the
+    -- live module too, or the change only applies after a restart.
+    local ok, Screensaver = pcall(require, "ui/screensaver")
+    if ok and Screensaver then
+        Screensaver.screensaver_type = value or "cover"
+    end
+end
+
 function Frame:_apply_screensaver()
     if not G_reader_settings then return end
     local sleep_allowed = self.settings:get("ultra_low_power")
@@ -362,16 +378,12 @@ function Frame:_apply_screensaver()
             self._prev_screensaver_type =
                 G_reader_settings:readSetting("screensaver_type")
                 or false
-            G_reader_settings:saveSetting("screensaver_type", "disable")
+            self:_set_screensaver_type("disable")
         end
     elseif self._prev_screensaver_type ~= nil then
         local prev = self._prev_screensaver_type
         self._prev_screensaver_type = nil
-        if prev then
-            G_reader_settings:saveSetting("screensaver_type", prev)
-        else
-            G_reader_settings:delSetting("screensaver_type")
-        end
+        self:_set_screensaver_type(prev or nil)
     end
 end
 
@@ -825,11 +837,7 @@ function Frame:close()
     if self._prev_screensaver_type ~= nil and G_reader_settings then
         local prev = self._prev_screensaver_type
         self._prev_screensaver_type = nil
-        if prev then
-            G_reader_settings:saveSetting("screensaver_type", prev)
-        else
-            G_reader_settings:delSetting("screensaver_type")
-        end
+        self:_set_screensaver_type(prev or nil)
     end
     self:_free_photo_widget()
     UIManager:close(self)
@@ -848,11 +856,7 @@ function Frame:onCloseWidget()
     if self._prev_screensaver_type ~= nil and G_reader_settings then
         local prev = self._prev_screensaver_type
         self._prev_screensaver_type = nil
-        if prev then
-            G_reader_settings:saveSetting("screensaver_type", prev)
-        else
-            G_reader_settings:delSetting("screensaver_type")
-        end
+        self:_set_screensaver_type(prev or nil)
     end
     self:_free_photo_widget()
 end
