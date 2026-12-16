@@ -34,9 +34,10 @@ local Photos = require("photos")
 local Profiles = require("profiles")
 local Astronomy = require("astronomy")
 local Weather = require("weather")
+local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.3.0"
+local VERSION = "0.4.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -127,6 +128,7 @@ end
 local GRAY = Blitbuffer.COLOR_GRAY or Blitbuffer.COLOR_DARK_GRAY
     or Blitbuffer.COLOR_BLACK
 local LIGHT_GRAY = Blitbuffer.COLOR_LIGHT_GRAY or GRAY
+local DARK_GRAY = Blitbuffer.COLOR_DARK_GRAY or GRAY
 
 -- Draw text shrunk until it fits max_w. Font sizes are points and the
 -- panel renders them roughly 1.7x larger in pixels, so nominal sizes
@@ -298,8 +300,14 @@ end
 
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
-        if self.screen_id == "home" or self.screen_id == "clock"
-            or self.screen_id == "photo" or self.screen_id == "astro" then
+        -- Burn-in / ghosting prevention: a full (flashing) refresh
+        -- every 30 minutes clears residual images on the e-ink panel.
+        self._minute_count = (self._minute_count or 0) + 1
+        if self._minute_count % 30 == 0 then
+            UIManager:setDirty(self, "full")
+        elseif self.screen_id == "home" or self.screen_id == "clock"
+            or self.screen_id == "photo" or self.screen_id == "astro"
+            or self.screen_id == "star" then
             UIManager:setDirty(self, "ui")
         end
         self:_schedule_minute_tick()
@@ -371,6 +379,21 @@ function Frame:onHold(ges)
 end
 
 function Frame:onSwipe(ges)
+    local diagonal = ges.direction == "northeast"
+        or ges.direction == "northwest"
+        or ges.direction == "southeast"
+        or ges.direction == "southwest"
+    if diagonal and (ges.distance or 0) > Screen:getWidth() * 0.45 then
+        -- Long diagonal swipe: screenshot, like KOReader's own gesture.
+        local ok = pcall(function() Screen:shot() end)
+        if ok then
+            UIManager:show(InfoMessage:new{
+                text = "スクリーンショットを保存しました",
+                timeout = 2,
+            })
+        end
+        return true
+    end
     if ges.direction == "west" then
         self:show_screen(Logic.cycle_screen(self.screen_id, 1))
     elseif ges.direction == "east" then
@@ -793,6 +816,74 @@ function Frame:_paint_astro(bb, L)
         math.floor(16 * L.scale), false, GRAY)
 end
 
+-- Simple vector weather icon drawn from the JMA weather code:
+-- sun (1xx), cloud (2xx), rain (3xx), snow (4xx), combinations for
+-- codes like 101/313. fg/bg let it sit on white or black panels.
+local function paint_weather_icon(bb, cx, cy, r, code, fg, bg)
+    code = code or ""
+    local first, second = code:sub(1, 1), code:sub(2, 2)
+    local function disc(x, y, rr, color)
+        for dy = -rr, rr do
+            local half = math.floor(math.sqrt(math.max(0, rr * rr - dy * dy)))
+            bb:paintRect(x - half, y + dy, half * 2, 1, color)
+        end
+    end
+    local function sun(x, y, rr)
+        disc(x, y, rr, fg)
+        disc(x, y, math.max(1, rr - 3), bg)
+        for i = 0, 7 do
+            local a = i * math.pi / 4
+            for t = rr + 3, rr + 8 do
+                bb:paintRect(x + math.floor(t * math.cos(a)) - 1,
+                    y + math.floor(t * math.sin(a)) - 1, 3, 3, fg)
+            end
+        end
+    end
+    local function cloud(x, y, rr)
+        disc(x - math.floor(rr * 0.55), y + math.floor(rr * 0.15),
+            math.floor(rr * 0.62), fg)
+        disc(x + math.floor(rr * 0.1), y - math.floor(rr * 0.25),
+            math.floor(rr * 0.78), fg)
+        disc(x + math.floor(rr * 0.65), y + math.floor(rr * 0.2),
+            math.floor(rr * 0.55), fg)
+        bb:paintRect(x - rr, y, rr * 2, math.floor(rr * 0.55), fg)
+    end
+    local function drops(y, snow)
+        for i = -1, 1 do
+            local x = cx + i * math.floor(r * 0.55)
+            if snow then
+                draw_text(bb, "*", x, y, math.floor(r * 0.7), true, fg)
+            else
+                for t = 0, math.floor(r * 0.45) do
+                    bb:paintRect(x - math.floor(t * 0.4), y + t, 3, 3, fg)
+                end
+            end
+        end
+    end
+    if first == "1" then
+        if second == "0" and code:sub(3, 3) ~= "0" then
+            sun(cx - math.floor(r * 0.35), cy - math.floor(r * 0.3),
+                math.floor(r * 0.42))
+            cloud(cx + math.floor(r * 0.25), cy + math.floor(r * 0.35),
+                math.floor(r * 0.62))
+        else
+            sun(cx, cy, math.floor(r * 0.55))
+        end
+    elseif first == "2" then
+        if code == "201" or code == "210" or code == "211" then
+            sun(cx - math.floor(r * 0.4), cy - math.floor(r * 0.35),
+                math.floor(r * 0.4))
+        end
+        cloud(cx, cy + math.floor(r * 0.1), math.floor(r * 0.8))
+    elseif first == "3" then
+        cloud(cx, cy - math.floor(r * 0.25), math.floor(r * 0.75))
+        drops(cy + math.floor(r * 0.45), false)
+    elseif first == "4" then
+        cloud(cx, cy - math.floor(r * 0.25), math.floor(r * 0.75))
+        drops(cy + math.floor(r * 0.4), true)
+    end
+end
+
 function Frame:_paint_weather(bb, L)
     bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
     local profile = self:_profile()
@@ -834,6 +925,9 @@ function Frame:_paint_weather(bb, L)
         if i > 2 then break end
         local label = i == 1 and "今日" or "明日"
         draw_text(bb, label, margin, y, math.floor(24 * L.scale), true)
+        paint_weather_icon(bb, margin + math.floor(120 * L.scale),
+            y + math.floor(22 * L.scale), math.floor(30 * L.scale),
+            day.code, Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE)
         local text = day.weather or Weather.code_label(day.code)
         draw_text_fit(bb, text, L.w / 2 + math.floor(80 * L.scale), y,
             L.w - margin * 2 - math.floor(160 * L.scale),
@@ -874,19 +968,29 @@ function Frame:_paint_weather(bb, L)
             local m, dd = day.date:match("-(%d+)-(%d+)$")
             draw_text_fit(bb, string.format("%d/%d", tonumber(m), tonumber(dd)),
                 cx, y, col_w - 8, math.floor(18 * L.scale), true)
+            local yy = tonumber(day.date:sub(1, 4))
+            local wday = os.date("*t", os.time{
+                year = yy, month = tonumber(m), day = tonumber(dd),
+                hour = 12 }).wday
+            draw_text_fit(bb, Logic.WEEKDAYS_JA[wday] .. "曜", cx,
+                y + math.floor(34 * L.scale), col_w - 8,
+                math.floor(15 * L.scale), false, GRAY)
+            paint_weather_icon(bb, cx, y + math.floor(96 * L.scale),
+                math.floor(26 * L.scale), day.code,
+                Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE)
             draw_text_fit(bb, Weather.code_label(day.code), cx,
-                y + math.floor(40 * L.scale), col_w - 8,
-                math.floor(16 * L.scale))
+                y + math.floor(132 * L.scale), col_w - 8,
+                math.floor(15 * L.scale))
             draw_text_fit(bb, day.pop and (day.pop .. "%") or "-",
-                cx, y + math.floor(78 * L.scale), col_w - 8,
+                cx, y + math.floor(164 * L.scale), col_w - 8,
                 math.floor(16 * L.scale), false, GRAY)
             draw_text_fit(bb, string.format("%s/%s℃",
                 day.temp_min and tostring(day.temp_min) or "-",
                 day.temp_max and tostring(day.temp_max) or "-"),
-                cx, y + math.floor(116 * L.scale), col_w - 8,
+                cx, y + math.floor(196 * L.scale), col_w - 8,
                 math.floor(16 * L.scale), false, GRAY)
         end
-        y = y + math.floor(168 * L.scale)
+        y = y + math.floor(240 * L.scale)
     end
 
     local fetched = weather.forecast_fetched_at
@@ -898,6 +1002,156 @@ function Frame:_paint_weather(bb, L)
     end
     draw_text_fit(bb, note, L.w / 2, L.content_h - math.floor(44 * L.scale),
         L.w - margin * 2, math.floor(15 * L.scale), false, GRAY)
+end
+
+-- Star chart (Phase 4): zenith at center, horizon at the rim,
+-- north up, east to the left (the view looking up at the sky).
+-- Japanese constellation lines from StarData.
+function Frame:_paint_star(bb, L)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_BLACK)
+    local profile = self:_profile()
+    local jd = Astronomy.jd_from_unix(os.time())
+    local cx = math.floor(L.w * 0.42)
+    local cy = math.floor(L.content_h / 2)
+    local radius = math.floor(math.min(L.content_h / 2 - 24 * L.scale,
+        L.w * 0.40))
+
+    local function project(ra, dec)
+        local h = Astronomy.equatorial_to_horizontal(
+            ra, dec, jd, profile.lat, profile.lon)
+        if h.altitude < -2 then return nil end
+        local r = (90 - math.max(h.altitude, 0)) / 90 * radius
+        local az = math.rad(h.azimuth)
+        return cx - r * math.sin(az), cy - r * math.cos(az), h.altitude
+    end
+    local function line(x1, y1, x2, y2, color)
+        local steps = math.max(1, math.floor(math.max(
+            math.abs(x2 - x1), math.abs(y2 - y1))))
+        for i = 0, steps do
+            local t = i / steps
+            bb:paintRect(math.floor(x1 + (x2 - x1) * t),
+                math.floor(y1 + (y2 - y1) * t), 2, 2, color)
+        end
+    end
+    local function circle(rr, color)
+        for i = 0, 360 do
+            local a = math.rad(i)
+            bb:paintRect(cx + math.floor(rr * math.cos(a)),
+                cy + math.floor(rr * math.sin(a)), 2, 2, color)
+        end
+    end
+
+    circle(radius, GRAY)
+    circle(math.floor(radius * 2 / 3), DARK_GRAY)
+    circle(math.floor(radius / 3), DARK_GRAY)
+    draw_text(bb, "北", cx, cy - radius - math.floor(34 * L.scale),
+        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    draw_text(bb, "南", cx, cy + radius + math.floor(8 * L.scale),
+        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    draw_text(bb, "東", cx - radius - math.floor(36 * L.scale), cy,
+        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    draw_text(bb, "西", cx + radius + math.floor(10 * L.scale), cy,
+        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+
+    local projected = {}
+    for i, star in ipairs(StarData.stars) do
+        local x, y, alt = project(star[1], star[2])
+        if x then
+            projected[i] = { x = x, y = y, alt = alt, mag = star[3] }
+        end
+    end
+    local centroids = {}
+    for _, seg in ipairs(StarData.segments) do
+        local a, b = projected[seg[2]], projected[seg[3]]
+        if a and b then
+            line(a.x, a.y, b.x, b.y, GRAY)
+            local c = centroids[seg[1]]
+            if not c then
+                c = { x = 0, y = 0, n = 0, alt = 0 }
+                centroids[seg[1]] = c
+            end
+            c.x = c.x + a.x + b.x
+            c.y = c.y + a.y + b.y
+            c.alt = c.alt + a.alt + b.alt
+            c.n = c.n + 2
+        end
+    end
+    for _, p in pairs(projected) do
+        local size = p.mag < 0 and 7 or p.mag < 1 and 6
+            or p.mag < 2 and 5 or p.mag < 3 and 4 or 3
+        size = math.max(2, math.floor(size * L.scale))
+        bb:paintRect(math.floor(p.x - size / 2),
+            math.floor(p.y - size / 2), size, size, Blitbuffer.COLOR_WHITE)
+    end
+    for abbr, c in pairs(centroids) do
+        if c.n >= 4 and c.alt / c.n > 15 then
+            local name = StarData.constellation_names[abbr]
+            if name then
+                draw_text_fit(bb, name, c.x / c.n, c.y / c.n,
+                    math.floor(150 * L.scale), math.floor(15 * L.scale),
+                    false, LIGHT_GRAY)
+            end
+        end
+    end
+    for _, bright in ipairs(StarData.bright) do
+        local p = projected[bright[1]]
+        if p and p.alt > 10 and bright[3] < 1.5 then
+            draw_text(bb, bright[2], p.x + 8, p.y - 8,
+                math.floor(14 * L.scale), false, Blitbuffer.COLOR_WHITE)
+        end
+    end
+    -- Moon and planets
+    local moon = Astronomy.moon_position(jd)
+    local mx, my = project(moon.ra, moon.dec)
+    if mx then
+        local phase = Astronomy.moon_phase(jd)
+        paint_moon(bb, math.floor(mx), math.floor(my),
+            math.floor(16 * L.scale), phase.illumination, phase.is_waxing,
+            Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, GRAY)
+        draw_text(bb, "月", mx + 20, my - 8, math.floor(15 * L.scale),
+            true, Blitbuffer.COLOR_WHITE)
+    end
+    local planet_names = {
+        mercury = "水星", venus = "金星", mars = "火星",
+        jupiter = "木星", saturn = "土星", uranus = "天王星",
+        neptune = "海王星",
+    }
+    for _, key in ipairs(Astronomy.planet_keys()) do
+        local pos = Astronomy.planet_position(key, jd)
+        local px, py = project(pos.ra, pos.dec)
+        if px then
+            bb:paintRect(math.floor(px) - 4, math.floor(py) - 4, 9, 9,
+                Blitbuffer.COLOR_WHITE)
+            bb:paintRect(math.floor(px) - 2, math.floor(py) - 2, 5, 5,
+                Blitbuffer.COLOR_BLACK)
+            draw_text(bb, planet_names[key], px + 10, py - 8,
+                math.floor(15 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        end
+    end
+
+    local info_x = cx + radius + math.floor(90 * L.scale)
+    local info_w = L.w - info_x - math.floor(40 * L.scale)
+    local y = math.floor(60 * L.scale)
+    local d = draw_text_fit(bb, "星図", info_x + info_w / 2, y, info_w,
+        math.floor(30 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    y = y + d.h + math.floor(26 * L.scale)
+    d = draw_text_fit(bb, os.date("%H:%M"), info_x + info_w / 2, y, info_w,
+        math.floor(40 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    y = y + d.h + math.floor(22 * L.scale)
+    local lst = Astronomy.lst(jd, profile.lon)
+    local lines = {
+        profile.label,
+        string.format("恒星時 %02d:%02d", math.floor(lst / 15),
+            math.floor((lst / 15 % 1) * 60)),
+        "中心が天頂、外周が地平線",
+        "北が上、東が左",
+        "星座線は日本式",
+    }
+    for _, text in ipairs(lines) do
+        d = draw_text_fit(bb, text, info_x + info_w / 2, y, info_w,
+            math.floor(17 * L.scale), false, LIGHT_GRAY)
+        y = y + d.h + math.floor(16 * L.scale)
+    end
 end
 
 function Frame:_paint_placeholder(bb, L, ph)
@@ -951,6 +1205,8 @@ function Frame:paintTo(bb, x, y)
             self:_paint_astro(bb, L)
         elseif self.screen_id == "weather" then
             self:_paint_weather(bb, L)
+        elseif self.screen_id == "star" then
+            self:_paint_star(bb, L)
         else
             self:_paint_placeholder(bb, L, PLACEHOLDERS[self.screen_id])
         end
