@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.12.0"
+local VERSION = "0.13.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -2490,17 +2490,22 @@ function AstroFrame:_info_text()
     local dir = self.settings:get("photo_dir") or Photos.default_dir()
     local count = #Photos.scan(dir)
     return table.concat({
-        "Kindle Astro Frame " .. VERSION .. "（Phase 1）",
+        "Kindle Astro Frame v" .. VERSION,
         "",
         "画面: " .. Screen:getWidth() .. "x" .. Screen:getHeight(),
-        "回転モード: " .. tostring(Screen:getRotationMode()),
         "地点: " .. Profiles.get(self.settings:get("profile_id")).label,
         "電源モード: " .. (self.settings:get("power_mode") == "mains"
             and "常時給電（スリープ抑止）" or "電池（スリープ許可）"),
         "写真フォルダ: " .. dir,
         "写真: " .. count .. "枚",
         "",
-        "天文・天気・星図はPhase 2〜4で実装予定。",
+        "出典:",
+        "・天気・警報: 気象庁防災情報JSON",
+        "・日本式星座線・恒星: Astro_Commons（CC BY 4.0）",
+        "・恒星座標の補完: HYG Database v4.1（CC BY-SA 4.0）",
+        "・天文計算: Astro_Observing_MCP移植"
+            .. "（Meeus低精度式、JPL近似ケプラー要素）",
+        "精度は観望支援用（月約0.3度、惑星約0.1度、出没は数分程度）。",
     }, "\n")
 end
 

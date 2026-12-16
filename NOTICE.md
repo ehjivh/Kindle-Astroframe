@@ -1,0 +1,50 @@
+# 出典・ライセンス表示（NOTICE）
+
+## 同梱データ
+
+### 星図データ（`astroframe.koplugin/stardata.lua`）
+
+- 日本式星座線（藤井結び）の線分定義と恒星座標の一部は
+  Astro_Commons（https://github.com/ehjivh/Astro_Commons）の
+  `hip/hip_constellation_line_ja.csv` および
+  `hip/hip_constellation_line_star.csv` に由来する。
+  ライセンスは CC BY 4.0 である。
+- 座標が不足した恒星の補完には HYG Database v4.1
+  （https://github.com/astronexus/HYG-Database）を使用した。
+  ライセンスは CC BY-SA 4.0 であり、HYG由来データを含む
+  `stardata.lua` の再配布時は CC BY-SA 4.0 の条件
+  （表示・継承）に従うこと。
+- 赤緯の符号が欠落していた10星はHYGとの照合で補正した。
+  座標が得られなかった1線分と退化線分3件は除外した。
+
+### 天気・警報データ
+
+- 気象庁防災情報JSON（https://www.jma.go.jp/bosai/）を端末が
+  直接取得して表示する。画面には出典として気象庁と発表時刻を
+  明示する。データの利用は気象庁の利用規約に従う。
+
+### 天文計算
+
+- `astroframe.koplugin/astronomy.lua` は Astro_Observing_MCP の
+  `src/Astronomy.php` をLuaへ移植したものである。計算式は
+  Meeus『Astronomical Algorithms』の低精度式と、JPL近似
+  ケプラー要素に基づく。精度は観望支援用であり、月は約0.3度、
+  惑星は約0.1度、出入りと薄明は数分程度である。
+
+## 同梱する第三者ソフトウェア（`third_party/`）
+
+- `third_party/koreader-tailscale/`：
+  victoria-riley-barnett/koreader-tailscale（MIT License）。
+  ライセンス文は同フォルダ内にある。
+- `third_party/tailscale-kual/`：
+  mitanshu7/tailscale_kual（MIT License、一部改変）。
+  ライセンス文は同フォルダ内にある。改変点は
+  `docs/TAILSCALE.md` に記す。
+- Tailscale本体のバイナリは同梱せず、導入時に公式配布元
+  （pkgs.tailscale.com）から取得する。
+
+## 本プラグインのコード
+
+ライセンスは未決定である。決定後に本ファイルとリポジトリへ
+ライセンス文を追加する。KOReader本体（AGPLv3）とは別個の
+プラグインとして動作し、KOReaderのコードは同梱していない。
