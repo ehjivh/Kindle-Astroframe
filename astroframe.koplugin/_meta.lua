@@ -2,5 +2,5 @@ local _ = require("gettext")
 return {
     fullname = _("Kindle Astro Frame"),
     description = _([[Landscape photo frame and astronomy/weather dashboard for a jailbroken Kindle. Phase 1: home, photo and clock screens.]]),
-    version = "0.20.2",
+    version = "0.20.3",
 }

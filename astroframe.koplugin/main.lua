@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.20.2"
+local VERSION = "0.20.3"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -334,7 +334,7 @@ end
 
 function Frame:_start_keep_awake()
     if self.settings:get("power_mode") ~= "mains"
-        or self.settings:get("ultra_low_power") then
+        and not self.settings:get("ultra_low_power") then
         return
     end
     self._prev_pause_auto_suspend = PluginShare.pause_auto_suspend
@@ -371,8 +371,8 @@ end
 
 function Frame:_apply_screensaver()
     if not G_reader_settings then return end
-    local sleep_allowed = self.settings:get("ultra_low_power")
-        or self.settings:get("power_mode") == "battery"
+    local sleep_allowed = not self.settings:get("ultra_low_power")
+        and self.settings:get("power_mode") == "battery"
     if sleep_allowed then
         if self._prev_screensaver_type == nil then
             self._prev_screensaver_type =
@@ -520,14 +520,13 @@ end
 -- stable on the PW3 is a device-verification item (SPEC 7).
 function Frame:_schedule_rtc_wake()
     self:_cancel_rtc_wake()
-    local ultra = self.settings:get("ultra_low_power")
-    if (self.settings:get("power_mode") ~= "battery" and not ultra)
+    if self.settings:get("power_mode") ~= "battery"
+        or self.settings:get("ultra_low_power")
         or not Device.wakeup_mgr then
         return
     end
     local capacity = battery_info()
-    local interval = ultra and 900
-        or ((capacity and capacity < 20) and 3600 or 1200)
+    local interval = (capacity and capacity < 20) and 3600 or 1200
     self._rtc_callback = function()
         if self.closed then
             return
