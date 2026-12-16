@@ -223,7 +223,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.20.3")
+    info[1].label == "astroframe" and info[1].value == "v0.20.4")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -252,7 +252,7 @@ frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 11 + 20 } })
 check("settings page 3 help", frame._settings_page == 3)
 frame:paintTo(bb, 0, 0)
 check("paint settings help", frame.last_paint_error == nil)
-frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 11 + 20 } })
+frame:onTap({ pos = { x = 1200, y = 950 } })
 check("settings page 1 again", frame._settings_page == 1)
 frame:show_screen("home")
 

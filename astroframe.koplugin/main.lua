@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.20.3"
+local VERSION = "0.20.4"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -3174,13 +3174,15 @@ function Frame:_paint_help(bb, L, sl)
             { "画面と操作", true },
             { "下のボタン帯と左右スワイプで画面を切り替える。", false },
             { "ホーム：写真（タップで送り、長押しで送り停止）", false },
-            { "　または星図。時刻・月・天気の要約を表示。", false },
+            { "　または星図・太陽系。時刻・月・天気の要約。", false },
             { "カレンダー：日を押すと月・天文情報と", false },
             { "　おすすめ観望時間、20時の惑星を表示。", false },
             { "時計：タップでデジタル／アナログ切替。", false },
             { "天文：月・太陽・惑星の現在位置。出現", false },
             { "　期間中の主な流星群（国立天文台）も表示。", false },
             { "　二十四節気と旧暦は天文計算による概算。", false },
+            { "　ISSの次回可視通過も表示（星図に経路）。", false },
+            { "　右下「天体情報」で季節別チートシート。", false },
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
             { "　文字と星座線は右側の行タップで切替。", false },
@@ -3202,10 +3204,13 @@ function Frame:_paint_help(bb, L, sl)
             { "深夜減光：23〜6時にフロントライトを落とす。", false },
             { "常時給電ではスリープを抑止する。", false },
             { "電池モードでは20分ごとに起床して更新する。", false },
+            { "超省電力：15分更新・常時減光・取得停止。", false },
+            { "　スリープは抑止し画面を残す。", false },
             { "30分ごとに全面リフレッシュし残像を防ぐ。", false },
             { "", false },
             { "データと精度", true },
-            { "天気は気象庁JSONを端末が直接取得する。", false },
+            { "外部取得は気象庁の天気・警報、ISS軌道", false },
+            { "　要素（CelesTrak）、更新確認のみ。", false },
             { "取得失敗時は前回値と取得時刻を表示する。", false },
             { "天文計算は観望支援用の精度（月約0.3度、", false },
             { "　惑星約0.1度、出没は数分程度）。", false },
@@ -3226,17 +3231,23 @@ function Frame:_paint_help(bb, L, sl)
             y = y + math.floor((line[2] and 48 or 40) * L.scale)
         end
     end
-    local nav_y = sl.top + 11 * sl.row_h + math.floor(16 * L.scale)
+    local nav_y = L.content_h - math.floor(64 * L.scale)
+    local nav_w = math.floor(360 * L.scale)
     draw_text_fit(bb, "最初のページへ ›",
-        margin + sl.row_w / 2, nav_y,
-        sl.row_w, math.floor(18 * L.scale), true, T.sub)
+        L.w - margin - nav_w / 2, nav_y,
+        nav_w, math.floor(18 * L.scale), true, T.sub)
 end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
-    local nav_y = sl.top + 11 * sl.row_h
-    if y >= nav_y and x >= sl.margin
-        and x <= sl.margin + sl.row_w then
+    local page = self._settings_page or 1
+    local nav_y = page == 3
+        and (L.content_h - math.floor(84 * L.scale))
+        or (sl.top + 11 * sl.row_h)
+    local nav_x0 = page == 3 and (L.w / 2) or sl.margin
+    local nav_x1 = page == 3 and (L.w - sl.margin)
+        or (sl.margin + sl.row_w)
+    if y >= nav_y and x >= nav_x0 and x <= nav_x1 then
         self._settings_page = (self._settings_page or 1) % 3 + 1
         UIManager:setDirty(self, "full")
         return
