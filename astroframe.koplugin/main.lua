@@ -36,9 +36,10 @@ local Profiles = require("profiles")
 local Astronomy = require("astronomy")
 local Weather = require("weather")
 local StarData = require("stardata")
+local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.19.0"
+local VERSION = "0.20.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -49,9 +50,10 @@ local DEFAULTS = {
     rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
     autostart = false,
     theme = "dark", -- "dark" or "light"
-    home_content = "photo", -- "photo" or "star"
+    home_content = "photo", -- "photo", "star" or "solar"
     auto_switch = true, -- time-of-day default screen (SPEC 4.7)
     night_dim = true, -- dim the frontlight 23:00-06:00
+    ultra_low_power = false, -- 15-min updates, dim light, sleep allowed
     clock_analog = false,
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
@@ -330,7 +332,8 @@ end
 --------------------------------------------------------------------------
 
 function Frame:_start_keep_awake()
-    if self.settings:get("power_mode") ~= "mains" then
+    if self.settings:get("power_mode") ~= "mains"
+        or self.settings:get("ultra_low_power") then
         return
     end
     self._prev_pause_auto_suspend = PluginShare.pause_auto_suspend
@@ -404,7 +407,8 @@ function Frame:_apply_night_dim()
         end)
         return ok2 and v or nil
     end
-    if night and self.settings:get("night_dim") then
+    if self.settings:get("ultra_low_power")
+        or (night and self.settings:get("night_dim")) then
         local cur = intensity()
         if cur and cur > 2 and self._saved_intensity == nil then
             self._saved_intensity = cur
@@ -432,6 +436,11 @@ end
 -- night dimming.
 function Frame:_phase5_tick()
     local now = os.time()
+    if self.settings:get("ultra_low_power") then
+        -- No weather fetch, no auto switching: just dim and return.
+        self:_apply_night_dim()
+        return
+    end
     -- New warning/advisory: jump to home so it is seen (SPEC 4.7).
     local weather = self:_weather_data()
     if weather and weather.warnings then
@@ -472,12 +481,14 @@ end
 -- stable on the PW3 is a device-verification item (SPEC 7).
 function Frame:_schedule_rtc_wake()
     self:_cancel_rtc_wake()
-    if self.settings:get("power_mode") ~= "battery"
+    local ultra = self.settings:get("ultra_low_power")
+    if (self.settings:get("power_mode") ~= "battery" and not ultra)
         or not Device.wakeup_mgr then
         return
     end
     local capacity = battery_info()
-    local interval = (capacity and capacity < 20) and 3600 or 1200
+    local interval = ultra and 900
+        or ((capacity and capacity < 20) and 3600 or 1200)
     self._rtc_callback = function()
         if self.closed then
             return
@@ -502,6 +513,11 @@ end
 
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
+        if self.settings:get("ultra_low_power")
+            and os.date("*t").min % 15 ~= 0 then
+            self:_schedule_minute_tick()
+            return
+        end
         self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
         -- every 30 minutes clears residual images on the e-ink panel.
@@ -520,7 +536,8 @@ end
 function Frame:_schedule_photo_tick()
     local interval = self.settings:get("photo_interval") or 600
     self:_schedule(interval, function()
-        if not self.settings:get("photo_paused")
+        if not self.settings:get("ultra_low_power")
+            and not self.settings:get("photo_paused")
             and self.screen_id == "home" then
             self:advance_photo()
         end
@@ -628,7 +645,8 @@ function Frame:onTap(ges)
             end
             return true
         end
-        if y < math.floor(110 * L.scale) and x > L.w * 0.78 then
+        if y > L.content_h - math.floor(90 * L.scale)
+            and x > L.w * 0.72 then
             self._astro_page = 2
             UIManager:setDirty(self, "full")
             return true
@@ -993,6 +1011,10 @@ function Frame:_paint_home(bb, L)
             - 62 * L.scale)
         self:_paint_star_chart(bb, L, photo_w / 2, L.content_h / 2,
             radius)
+    elseif self.settings:get("home_content") == "solar" then
+        bb:paintRect(0, 0, photo_w, L.content_h, T.bg)
+        self:_paint_solar(bb, { w = photo_w,
+            content_h = L.content_h, scale = L.scale }, true)
     elseif not self:_paint_photo(bb, 0, 0, photo_w, L.content_h) then
         self:_paint_no_photo(bb, 0, 0, photo_w, L.content_h, L)
     end
@@ -1583,6 +1605,107 @@ function Frame:_paint_clock(bb, L)
 end
 
 -- Astro page 2: observing cheat sheet for the current season.
+-- Next visible ISS pass (sunlit, observer in twilight or darker,
+-- max altitude >= 10 deg) within 36 hours. TLE from CelesTrak,
+-- cached 12 hours; no TLE means no prediction is shown.
+function Frame:_iss_pass()
+    local profile = self:_profile()
+    local now = os.time()
+    if self._iss_cache and self._iss_profile == profile.id
+        and now - (self._iss_at or 0) < 3600 then
+        return self._iss_cache
+    end
+    local dir = DataStorage:getSettingsDir()
+    local tle_path = dir .. "/astroframe_iss.tle"
+    local meta_path = dir .. "/astroframe_iss.time"
+    local function read_file(path)
+        local f = io.open(path, "r")
+        if not f then return nil end
+        local body = f:read("*a")
+        f:close()
+        return body
+    end
+    local body = read_file(tle_path)
+    local fetched = tonumber(read_file(meta_path) or "")
+    if not self.settings:get("ultra_low_power")
+        and (not body or not fetched or now - fetched >= 43200) then
+        local ok, fresh = pcall(function()
+            local https = require("ssl.https")
+            local ltn12 = require("ltn12")
+            local chunks = {}
+            local ok2, code = https.request{
+                url = "https://celestrak.org/NORAD/elements/gp.php"
+                    .. "?CATNR=25544&FORMAT=TLE",
+                sink = ltn12.sink.table(chunks),
+                headers = { ["User-Agent"] =
+                    "astroframe/" .. VERSION .. " (Kindle PW3)" },
+            }
+            if not ok2 or code ~= 200 then return nil end
+            return table.concat(chunks)
+        end)
+        if ok and fresh and ISS.parse_tle(fresh) then
+            body = fresh
+            local f = io.open(tle_path, "w")
+            if f then f:write(body) f:close() end
+            local m = io.open(meta_path, "w")
+            if m then m:write(tostring(now)) m:close() end
+        end
+    end
+    local tle = body and ISS.parse_tle(body)
+    if not tle then
+        self._iss_cache = false
+        self._iss_at = now
+        self._iss_profile = profile.id
+        return nil
+    end
+    local result = nil
+    local pass = nil
+    local t = now - now % 30
+    while t < now + 36 * 3600 do
+        local pos = ISS.position(tle, t)
+        local aa = ISS.altaz(pos, t, profile.lat, profile.lon)
+        local visible = false
+        if aa.altitude > 0 then
+            local jd = Astronomy.jd_from_unix(t)
+            local sun = Astronomy.sun_position(jd)
+            local sun_h = Astronomy.equatorial_to_horizontal(
+                sun.ra, sun.dec, jd, profile.lat, profile.lon)
+            if sun_h.altitude < -6 then
+                local ra, dec = math.rad(sun.ra), math.rad(sun.dec)
+                visible = ISS.sunlit(pos, {
+                    x = math.cos(dec) * math.cos(ra),
+                    y = math.cos(dec) * math.sin(ra),
+                    z = math.sin(dec),
+                })
+            end
+        end
+        if visible then
+            if not pass then
+                pass = { start = t, max_alt = 0, path = {} }
+            end
+            pass.finish = t
+            if aa.altitude > pass.max_alt then
+                pass.max_alt = aa.altitude
+            end
+            pass.path[#pass.path + 1] = aa
+        elseif pass then
+            if pass.max_alt >= 10 then
+                result = pass
+                break
+            end
+            pass = nil
+        end
+        t = t + 30
+    end
+    if not result and pass and pass.max_alt >= 10 then
+        result = pass
+    end
+    self._iss_cache = result or false
+    self._iss_at = now
+    self._iss_profile = profile.id
+    return result
+end
+
 function Frame:_paint_cheatsheet(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
@@ -1650,10 +1773,6 @@ function Frame:_paint_astro(bb, L)
         now_t.year, now_t.month, now_t.day,
         weekdays[now_t.wday], profile.label),
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
-    local link = "観望天体 ›"
-    local lw = text_width(link, math.floor(18 * L.scale), true)
-    draw_text(bb, link, L.w - margin - lw.w,
-        y + math.floor(8 * L.scale), math.floor(18 * L.scale), true, T.fg)
     y = y + d.h + math.floor(18 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
     y = y + math.floor(26 * L.scale)
@@ -1742,6 +1861,19 @@ function Frame:_paint_astro(bb, L)
     ry = ry + math.floor(10 * L.scale)
     draw_text(bb, "高度が負の惑星は地平線下", rx, ry,
         math.floor(16 * L.scale), false, T.sub)
+    ry = ry + math.floor(48 * L.scale)
+    local iss_pass = self:_iss_pass()
+    if iss_pass then
+        draw_text(bb, string.format(
+            "ISS %s %s〜%s 最大高度%.0f°",
+            os.date("%m/%d", iss_pass.start),
+            os.date("%H:%M", iss_pass.start),
+            os.date("%H:%M", iss_pass.finish), iss_pass.max_alt),
+            rx, ry, math.floor(19 * L.scale), true, T.fg)
+    else
+        draw_text(bb, "ISS 36時間以内に見える通過なし",
+            rx, ry, math.floor(17 * L.scale), false, T.sub)
+    end
 
     -- Meteor showers in their activity period (NAOJ major showers).
     local today = os.date("*t", now)
@@ -1769,6 +1901,11 @@ function Frame:_paint_astro(bb, L)
                 math.floor(18 * L.scale), shower.near_peak, T.fg)
         end
     end
+    local link = "天体情報 ›"
+    local lw = text_width(link, math.floor(20 * L.scale), true)
+    draw_text(bb, link, L.w - margin - lw.w,
+        L.content_h - math.floor(56 * L.scale),
+        math.floor(20 * L.scale), true, T.fg)
 end
 
 -- Simple vector weather icon drawn from the JMA weather code:
@@ -2085,6 +2222,25 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
                 math.floor(14 * L.scale), false, T.fg)
         end
     end
+    -- Next visible ISS pass path
+    local iss_pass = self:_iss_pass()
+    if iss_pass and iss_pass.path then
+        local prev = nil
+        for _, aa in ipairs(iss_pass.path) do
+            local r = (90 - math.max(aa.altitude, 0)) / 90 * radius
+            local az = math.rad(aa.azimuth)
+            local x = cx - r * math.sin(az)
+            local y = cy - r * math.cos(az)
+            if prev then line(prev[1], prev[2], x, y, T.fg) end
+            bb:paintRect(math.floor(x) - 2, math.floor(y) - 2, 5, 5, T.fg)
+            prev = { x, y }
+        end
+        if prev and show_labels then
+            draw_text(bb, "ISS " .. os.date("%H:%M", iss_pass.start),
+                prev[1] + 10, prev[2] - 8,
+                math.floor(15 * L.scale), true, T.fg)
+        end
+    end
     -- Moon and planets
     local moon = Astronomy.moon_position(jd)
     local mx, my = project(moon.ra, moon.dec)
@@ -2343,20 +2499,24 @@ end
 
 -- Solar system page (star tab page 3): heliocentric ecliptic plane
 -- seen from north, orbit radii scaled by sqrt(a) so Neptune fits.
-function Frame:_paint_solar(bb, L)
+function Frame:_paint_solar(bb, L, embedded)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
-    local nav_h = math.floor(52 * L.scale)
-    draw_text(bb, "‹ 黄道図", math.floor(28 * L.scale),
-        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
-    draw_text_fit(bb, "太陽系　3/3", L.w / 2, math.floor(10 * L.scale),
-        math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
+    local nav_h = embedded and 0 or math.floor(52 * L.scale)
+    if not embedded then
+        draw_text(bb, "‹ 黄道図", math.floor(28 * L.scale),
+            math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+        draw_text_fit(bb, "太陽系　3/3", L.w / 2,
+            math.floor(10 * L.scale), math.floor(300 * L.scale),
+            math.floor(18 * L.scale), false, T.sub)
+    end
     local show_labels = self.settings:get("star_labels")
     local jd = Astronomy.jd_from_unix(os.time())
-    local cx = math.floor(L.w * 0.42)
+    local cx = embedded and math.floor(L.w / 2)
+        or math.floor(L.w * 0.42)
     local cy = nav_h + math.floor((L.content_h - nav_h) / 2)
     local max_r = math.floor(math.min(L.content_h - nav_h,
-        L.w * 0.80) / 2 - 30 * L.scale)
+        embedded and L.w or L.w * 0.80) / 2 - 30 * L.scale)
     local function orbit_px(a)
         return max_r * math.sqrt(a / 30.1)
     end
@@ -2393,6 +2553,36 @@ function Frame:_paint_solar(bb, L)
             math.floor(80 * L.scale), math.floor(15 * L.scale), true, T.fg)
     end
     -- Planets with names; list on the right with distance.
+    if embedded then
+        for _, planet in ipairs(planets) do
+            local pos = planet.pos
+            local rp = orbit_px(pos.r)
+            local lon = math.rad(pos.lon)
+            local x = cx + rp * math.cos(lon)
+            local y2 = cy - rp * math.sin(lon)
+            local r = math.floor(planet.size * L.scale)
+            for dy = -r, r do
+                local half = math.floor(math.sqrt(
+                    math.max(0, r * r - dy * dy)))
+                bb:paintRect(math.floor(x - half), math.floor(y2 + dy),
+                    half * 2, 1, T.fg)
+            end
+            if planet.ring then
+                for i = 0, 360, 2 do
+                    local a = math.rad(i)
+                    bb:paintRect(math.floor(x + r * 1.9 * math.cos(a)),
+                        math.floor(y2 + r * 0.55 * math.sin(a)),
+                        2, 2, T.fg)
+                end
+            end
+            if self.settings:get("star_labels") then
+                draw_text(bb, pos.name_ja, x + r + 8,
+                    y2 - math.floor(12 * L.scale),
+                    math.floor(15 * L.scale), true, T.fg)
+            end
+        end
+        return
+    end
     local info_x = math.floor(L.w * 0.80)
     local info_w = L.w - info_x - math.floor(28 * L.scale)
     local y = nav_h + math.floor(40 * L.scale)
@@ -2724,7 +2914,9 @@ function Frame:_settings_rows(page)
         { id = "profile", label = "地点",
           value = self:_profile().label },
         { id = "home_content", label = "ホーム表示",
-          value = st:get("home_content") == "star" and "星図" or "写真" },
+          value = st:get("home_content") == "star" and "星図"
+              or st:get("home_content") == "solar" and "太陽系"
+              or "写真" },
         { id = "theme", label = "表示モード",
           value = st:get("theme") == "light" and "ライト" or "ダーク" },
         { id = "power_mode", label = "電源モード",
@@ -2740,6 +2932,8 @@ function Frame:_settings_rows(page)
           value = st:get("auto_switch") and "ON" or "OFF" },
         { id = "night_dim", label = "深夜減光（23〜6時）",
           value = st:get("night_dim") and "ON" or "OFF" },
+        { id = "ultra_low_power", label = "超省電力（15分更新）",
+          value = onoff(st:get("ultra_low_power")) },
         { id = "update", label = "アップデート確認",
           value = "現在 v" .. VERSION },
         { id = "autostart", label = "KOReader起動時に自動で開く",
@@ -2754,7 +2948,7 @@ function Frame:_settings_layout(L)
         margin = margin,
         row_w = row_w,
         top = math.floor(118 * L.scale),
-        row_h = math.floor(68 * L.scale),
+        row_h = math.floor(64 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -2886,7 +3080,7 @@ function Frame:_paint_settings(bb, L)
         bb:paintRect(sl.margin, y + sl.row_h - 2,
             sl.row_w, 2, T.line)
     end
-    local nav_y = sl.top + 10 * sl.row_h + math.floor(16 * L.scale)
+    local nav_y = sl.top + 11 * sl.row_h + math.floor(16 * L.scale)
     draw_text_fit(bb, page == 1 and "次のページ ›"
             or "次のページ（ヘルプ） ›",
         sl.margin + sl.row_w / 2, nav_y,
@@ -2984,7 +3178,7 @@ function Frame:_paint_help(bb, L, sl)
             y = y + math.floor((line[2] and 48 or 40) * L.scale)
         end
     end
-    local nav_y = sl.top + 10 * sl.row_h + math.floor(16 * L.scale)
+    local nav_y = sl.top + 11 * sl.row_h + math.floor(16 * L.scale)
     draw_text_fit(bb, "最初のページへ ›",
         margin + sl.row_w / 2, nav_y,
         sl.row_w, math.floor(18 * L.scale), true, T.sub)
@@ -2992,7 +3186,7 @@ end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
-    local nav_y = sl.top + 10 * sl.row_h
+    local nav_y = sl.top + 11 * sl.row_h
     if y >= nav_y and x >= sl.margin
         and x <= sl.margin + sl.row_w then
         self._settings_page = (self._settings_page or 1) % 3 + 1
@@ -3016,8 +3210,9 @@ function Frame:_tap_settings(x, y, L)
             st:set("profile_id", Profiles.next_id(st:get("profile_id")))
         end
     elseif id == "home_content" then
-        st:set("home_content",
-            st:get("home_content") == "star" and "photo" or "star")
+        local cur = st:get("home_content")
+        st:set("home_content", cur == "photo" and "star"
+            or cur == "star" and "solar" or "photo")
     elseif id == "update" then
         self:_check_update()
     elseif id == "theme" then
@@ -3056,6 +3251,16 @@ function Frame:_tap_settings(x, y, L)
     end
     if id == "night_dim" or id == "auto_switch" then
         self:_phase5_tick()
+    end
+    if id == "ultra_low_power" then
+        if st:get("ultra_low_power") then
+            self:_stop_keep_awake()
+        elseif st:get("power_mode") == "mains" then
+            self:_start_keep_awake()
+            self:_restore_frontlight()
+        end
+        self:_apply_night_dim()
+        self:_schedule_rtc_wake()
     end
     UIManager:setDirty(self, "full")
 end
