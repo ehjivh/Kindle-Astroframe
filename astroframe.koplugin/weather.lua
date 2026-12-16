@@ -15,10 +15,15 @@ Kainan City 3020200, Kimino Town 3030400.
 
 local Weather = {}
 
-Weather.FORECAST_URL =
-    "https://www.jma.go.jp/bosai/forecast/data/forecast/300000.json"
-Weather.WARNING_URL =
-    "https://www.jma.go.jp/bosai/warning/data/r8/300000.json"
+function Weather.forecast_url(office)
+    return "https://www.jma.go.jp/bosai/forecast/data/forecast/"
+        .. office .. ".json"
+end
+
+function Weather.warning_url(office)
+    return "https://www.jma.go.jp/bosai/warning/data/r8/"
+        .. office .. ".json"
+end
 Weather.FORECAST_INTERVAL = 3600 -- seconds
 Weather.WARNING_INTERVAL = 1800
 
@@ -260,15 +265,18 @@ function Weather.load(cache_dir, profile, force)
     local json = require("json")
     local now = os.time()
     local result = { stale = false }
+    local office = profile.jma_office or "300000"
     local specs = {
-        { key = "forecast", url = Weather.FORECAST_URL,
+        { key = "forecast", url = Weather.forecast_url(office),
           interval = Weather.FORECAST_INTERVAL },
-        { key = "warning", url = Weather.WARNING_URL,
+        { key = "warning", url = Weather.warning_url(office),
           interval = Weather.WARNING_INTERVAL },
     }
     for _, spec in ipairs(specs) do
-        local body_path = cache_dir .. "/astroframe_" .. spec.key .. ".json"
-        local meta_path = cache_dir .. "/astroframe_" .. spec.key .. ".time"
+        local body_path = cache_dir .. "/astroframe_" .. spec.key
+            .. "_" .. office .. ".json"
+        local meta_path = cache_dir .. "/astroframe_" .. spec.key
+            .. "_" .. office .. ".time"
         local fetched_at = tonumber(read_file(meta_path) or "")
         local body = read_file(body_path)
         if force or not body or not fetched_at

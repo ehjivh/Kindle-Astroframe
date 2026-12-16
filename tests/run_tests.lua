@@ -92,7 +92,22 @@ eq("profile home label", Profiles.get("home").label, "海南市")
 eq("profile work municipality", Profiles.get("work").municipality, "紀美野町")
 eq("profile unknown falls back", Profiles.get("nope").id, "home")
 eq("profile next", Profiles.next_id("home"), "work")
-eq("profile next wraps", Profiles.next_id("work"), "home")
+eq("profile next", Profiles.next_id("work"), "sapporo")
+eq("profile prev", Profiles.prev_id("home"), "naha")
+eq("profile prev of tokyo", Profiles.prev_id("tokyo"), "sendai")
+eq("profile tokyo office", Profiles.get("tokyo").jma_office, "130000")
+eq("profile osaka municipality",
+    Profiles.get("osaka").municipality_code, "2710000")
+check("all profiles have weather codes", (function()
+    for _, pr in ipairs(Profiles.list) do
+        if not (pr.jma_office and pr.jma_subarea and pr.jma_temp_area
+            and pr.municipality_code and pr.area_label
+            and pr.weekly_label and pr.lat and pr.lon) then
+            return false
+        end
+    end
+    return #Profiles.list == 10
+end)())
 check("profile home coords are rough",
     Profiles.get("home").lat == 34.17 and Profiles.get("home").lon == 135.21)
 

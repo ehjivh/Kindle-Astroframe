@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.7.0"
+local VERSION = "0.8.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1031,7 +1031,7 @@ function Frame:_paint_weather(bb, L)
     local profile = self:_profile()
     local margin = math.floor(56 * L.scale)
     local y = math.floor(40 * L.scale)
-    local d = draw_text_fit(bb, "天気  " .. profile.label .. "（和歌山県北部）",
+    local d = draw_text_fit(bb, "天気  " .. profile.label .. "（" .. profile.area_label .. "）",
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
     y = y + d.h + math.floor(18 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
@@ -1099,7 +1099,7 @@ function Frame:_paint_weather(bb, L)
     y = y + math.floor(6 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, GRAY)
     y = y + math.floor(22 * L.scale)
-    draw_text(bb, "週間予報（和歌山県）", margin, y,
+    draw_text(bb, "週間予報（" .. profile.weekly_label .. "）", margin, y,
         math.floor(20 * L.scale), true)
     y = y + math.floor(48 * L.scale)
     local weekly = forecast.weekly
@@ -1474,7 +1474,7 @@ function Frame:_paint_settings(bb, L)
         bb:paintRect(sl.margin, y + sl.row_h - 2,
             sl.row_w, 2, LIGHT_GRAY)
     end
-    draw_text_fit(bb, "行をタップすると切り替わります",
+    draw_text_fit(bb, "行タップで切替（地点は左半分で前へ）",
         sl.margin + sl.row_w / 2,
         sl.top + #rows * sl.row_h + math.floor(18 * L.scale),
         sl.row_w, math.floor(14 * L.scale), false, GRAY)
@@ -1513,7 +1513,13 @@ function Frame:_tap_settings(x, y, L)
     local id = rows[idx].id
     local st = self.settings
     if id == "profile" then
-        st:set("profile_id", Profiles.next_id(st:get("profile_id")))
+        -- Left half of the row goes to the previous location, right
+        -- half to the next, so ten locations stay reachable.
+        if x < sl.margin + sl.row_w / 2 then
+            st:set("profile_id", Profiles.prev_id(st:get("profile_id")))
+        else
+            st:set("profile_id", Profiles.next_id(st:get("profile_id")))
+        end
     elseif id == "power_mode" then
         local mode = st:get("power_mode") == "mains"
             and "battery" or "mains"
