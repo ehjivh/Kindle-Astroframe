@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.13.1"
+local VERSION = "0.13.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1962,6 +1962,18 @@ function Frame:_check_update()
     })
     -- Let the message paint before the synchronous request blocks.
     UIManager:scheduleIn(0.5, function()
+        local ok, err = pcall(self._check_update_now, self)
+        if not ok then
+            logger.warn("astroframe update check failed:", err)
+            UIManager:show(InfoMessage:new{
+                text = "アップデート確認に失敗しました\n"
+                    .. tostring(err),
+            })
+        end
+    end)
+end
+
+function Frame:_check_update_now()
         local ltn12 = require("ltn12")
         local chunks = {}
         local ok, err = https_get_follow(
@@ -2003,7 +2015,6 @@ function Frame:_check_update()
                 self:_apply_update(release)
             end,
         })
-    end)
 end
 
 function Frame:_apply_update(release)
@@ -2012,6 +2023,19 @@ function Frame:_apply_update(release)
         timeout = 2,
     })
     UIManager:scheduleIn(0.5, function()
+        local ok, err = pcall(self._apply_update_now, self, release)
+        if not ok then
+            logger.warn("astroframe update failed:", err)
+            UIManager:show(InfoMessage:new{
+                text = "アップデートに失敗しました\n"
+                    .. tostring(err)
+                    .. "\n現在の版はそのままです。",
+            })
+        end
+    end)
+end
+
+function Frame:_apply_update_now(release)
         local ltn12 = require("ltn12")
         local base = DataStorage:getFullDataDir()
         local zip_path = base .. "/astroframe_update.zip"
@@ -2094,7 +2118,6 @@ function Frame:_apply_update(release)
                 .. "旧版は astroframe.koplugin.bak に残してあります。",
                 new_version),
         })
-    end)
 end
 
 -- Settings are split into two pages. Page 2 holds the items that can
