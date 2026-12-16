@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.13.0"
+local VERSION = "0.13.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -541,6 +541,7 @@ end
 function Frame:show_screen(id, manual)
     self.screen_id = id
     self._cal_day = nil
+    if id == "settings" then self._settings_page = 1 end
     if manual ~= false then
         -- A manual switch holds the screen for 30 minutes before
         -- automatic switching resumes (SPEC 4.7).
@@ -2096,9 +2097,22 @@ function Frame:_apply_update(release)
     end)
 end
 
-function Frame:_settings_rows()
+-- Settings are split into two pages. Page 2 holds the items that can
+-- also be changed on their own screens (clock style on the clock
+-- screen, star labels/lines on the star chart).
+function Frame:_settings_rows(page)
     local st = self.settings
     local function onoff(v) return v and "ON" or "OFF" end
+    if page == 2 then
+        return {
+            { id = "clock_analog", label = "時計",
+              value = st:get("clock_analog") and "アナログ" or "デジタル" },
+            { id = "star_labels", label = "星図の文字",
+              value = onoff(st:get("star_labels")) },
+            { id = "star_lines", label = "星図の星座線",
+              value = onoff(st:get("star_lines")) },
+        }
+    end
     return {
         { id = "profile", label = "地点",
           value = self:_profile().label },
@@ -2115,16 +2129,10 @@ function Frame:_settings_rows()
         { id = "photo_interval", label = "写真の送り間隔",
           value = string.format("%d分",
               math.floor((st:get("photo_interval") or 600) / 60)) },
-        { id = "clock_analog", label = "時計",
-          value = st:get("clock_analog") and "アナログ" or "デジタル" },
         { id = "auto_switch", label = "自動切替（時間帯）",
           value = st:get("auto_switch") and "ON" or "OFF" },
         { id = "night_dim", label = "深夜減光（23〜6時）",
           value = st:get("night_dim") and "ON" or "OFF" },
-        { id = "star_labels", label = "星図の文字",
-          value = onoff(st:get("star_labels")) },
-        { id = "star_lines", label = "星図の星座線",
-          value = onoff(st:get("star_lines")) },
         { id = "update", label = "アップデート確認",
           value = "現在 v" .. VERSION },
         { id = "autostart", label = "KOReader起動時に自動で開く",
@@ -2139,7 +2147,7 @@ function Frame:_settings_layout(L)
         margin = margin,
         row_w = row_w,
         top = math.floor(118 * L.scale),
-        row_h = math.floor(62 * L.scale),
+        row_h = math.floor(68 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -2247,28 +2255,41 @@ function Frame:_paint_settings(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local sl = self:_settings_layout(L)
-    draw_text_fit(bb, "設定", L.w / 2, math.floor(44 * L.scale),
+    local page = self._settings_page or 1
+    draw_text_fit(bb, string.format("設定（%d／2）", page),
+        L.w / 2, math.floor(44 * L.scale),
         L.w - sl.margin * 2, math.floor(32 * L.scale), true)
-    local rows = self:_settings_rows()
+    local rows = self:_settings_rows(page)
+    local font_size = math.floor(21 * L.scale)
     for i, row in ipairs(rows) do
         local y = sl.top + (i - 1) * sl.row_h
-        draw_text(bb, row.label, sl.margin,
-            y + math.floor(28 * L.scale), math.floor(21 * L.scale), false)
-        local vw = text_width(row.value, math.floor(21 * L.scale), true)
+        -- Center the text in the row by its measured height: font
+        -- sizes are points and render ~1.7x larger in pixels, so a
+        -- fixed offset lets the text cross the separator line.
+        local lh = text_width(row.label, font_size, false).h
+        local ty = y + math.floor((sl.row_h - lh) / 2)
+        draw_text(bb, row.label, sl.margin, ty, font_size, false)
+        local vw = text_width(row.value, font_size, true)
         draw_text(bb, row.value, sl.margin + sl.row_w - vw.w,
-            y + math.floor(28 * L.scale), math.floor(21 * L.scale), true)
+            y + math.floor((sl.row_h - vw.h) / 2), font_size, true)
         bb:paintRect(sl.margin, y + sl.row_h - 2,
             sl.row_w, 2, T.line)
     end
-    draw_text_fit(bb, "行タップで切替（地点は左半分で前へ）",
+    local nav_y = sl.top + 10 * sl.row_h + math.floor(16 * L.scale)
+    draw_text_fit(bb, page == 1 and "次のページ ›" or "‹ 前のページ",
+        sl.margin + sl.row_w / 2, nav_y,
+        sl.row_w, math.floor(18 * L.scale), true, T.sub)
+    draw_text_fit(bb, page == 1
+            and "行タップで切替（地点は左半分で前へ）"
+            or "時計・星図の画面でも切り替えできます",
         sl.margin + sl.row_w / 2,
-        sl.top + #rows * sl.row_h + math.floor(18 * L.scale),
+        nav_y + math.floor(44 * L.scale),
         sl.row_w, math.floor(14 * L.scale), false, T.sub)
 
     -- Device information panel (right side).
     local ix, iw = sl.info_x, sl.info_w
     bb:paintRect(ix - math.floor(28 * L.scale), sl.top,
-        2, #rows * sl.row_h, T.line)
+        2, 10 * sl.row_h, T.line)
     local y = sl.top
     local d = draw_text_fit(bb, "端末情報", ix + iw / 2, y, iw,
         math.floor(22 * L.scale), true)
@@ -2290,7 +2311,14 @@ end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
-    local rows = self:_settings_rows()
+    local nav_y = sl.top + 10 * sl.row_h
+    if y >= nav_y and x >= sl.margin
+        and x <= sl.margin + sl.row_w then
+        self._settings_page = (self._settings_page or 1) == 1 and 2 or 1
+        UIManager:setDirty(self, "full")
+        return
+    end
+    local rows = self:_settings_rows(self._settings_page or 1)
     local idx = math.floor((y - sl.top) / sl.row_h) + 1
     if y < sl.top or idx < 1 or idx > #rows
         or x < sl.margin or x > sl.margin + sl.row_w then
