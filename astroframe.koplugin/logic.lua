@@ -5,7 +5,7 @@ unit-tested on a host Lua interpreter (see tests/run_tests.lua).
 
 local Logic = {}
 
-Logic.SCREENS = { "home", "calendar", "clock", "astro", "weather", "starchart", "ecliptic" }
+Logic.SCREENS = { "home", "calendar", "clock", "astro", "weather", "starchart" }
 
 Logic.SCREEN_LABELS = {
     home = "ホーム",
@@ -14,7 +14,6 @@ Logic.SCREEN_LABELS = {
     astro = "天文",
     weather = "天気",
     starchart = "星図",
-    ecliptic = "黄道",
 }
 
 -- os.date("*t").wday is 1 for Sunday.

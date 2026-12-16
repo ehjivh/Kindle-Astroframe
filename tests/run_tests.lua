@@ -56,9 +56,8 @@ eq("button_at outside left", Logic.button_at(-1, 1448, 8), nil)
 
 -- Screen cycling wraps both ways
 eq("cycle forward", Logic.cycle_screen("home", 1), "calendar")
-eq("cycle to ecliptic", Logic.cycle_screen("starchart", 1), "ecliptic")
-eq("cycle wrap forward", Logic.cycle_screen("ecliptic", 1), "home")
-eq("cycle wrap back", Logic.cycle_screen("home", -1), "ecliptic")
+eq("cycle wrap forward", Logic.cycle_screen("starchart", 1), "home")
+eq("cycle wrap back", Logic.cycle_screen("home", -1), "starchart")
 eq("cycle unknown", Logic.cycle_screen("nope", 1), "home")
 
 -- Deterministic rand for playlist tests

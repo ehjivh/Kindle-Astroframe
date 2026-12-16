@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.15.0"
+local VERSION = "0.15.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -65,7 +65,6 @@ local BUTTONS = {
     { id = "astro", label = "天文" },
     { id = "weather", label = "天気" },
     { id = "starchart", label = "星図" },
-    { id = "ecliptic", label = "黄道" },
     { id = "settings", label = "設定" },
     { id = "close", label = "閉じる" },
 }
@@ -511,8 +510,7 @@ function Frame:_schedule_minute_tick()
             UIManager:setDirty(self, "full")
         elseif self.screen_id == "home" or self.screen_id == "clock"
             or self.screen_id == "calendar" or self.screen_id == "astro"
-            or self.screen_id == "starchart"
-            or self.screen_id == "ecliptic" then
+            or self.screen_id == "starchart" then
             UIManager:setDirty(self, "ui")
         end
         self:_schedule_minute_tick()
@@ -543,6 +541,9 @@ end
 --------------------------------------------------------------------------
 
 function Frame:show_screen(id, manual)
+    if id == "starchart" and self.screen_id ~= "starchart" then
+        self._star_page = 1
+    end
     self.screen_id = id
     self._cal_day = nil
     if id == "settings" then self._settings_page = 1 end
@@ -574,7 +575,20 @@ function Frame:onTap(ges)
         return true
     end
     if self.screen_id == "starchart" then
+        if self._star_page == 2 then
+            if y < math.floor(52 * L.scale) and x < L.w / 2 then
+                self._star_page = 1
+                UIManager:setDirty(self, "full")
+            end
+            return true
+        end
         local sl = self:_star_layout(L)
+        if x >= sl.info_x and x <= sl.info_x + sl.info_w
+            and y >= sl.nav_y and y < sl.nav_y + sl.nav_h then
+            self._star_page = 2
+            UIManager:setDirty(self, "full")
+            return true
+        end
         for _, row in ipairs(sl.toggles) do
             if x >= sl.info_x and x <= sl.info_x + sl.info_w
                 and y >= row.y and y < row.y + row.h then
@@ -692,9 +706,19 @@ function Frame:onSwipe(ges)
         return self:_take_screenshot()
     end
     if ges.direction == "west" then
-        self:show_screen(Logic.cycle_screen(self.screen_id, 1))
+        if self.screen_id == "starchart" and self._star_page ~= 2 then
+            self._star_page = 2
+            UIManager:setDirty(self, "full")
+        else
+            self:show_screen(Logic.cycle_screen(self.screen_id, 1))
+        end
     elseif ges.direction == "east" then
-        self:show_screen(Logic.cycle_screen(self.screen_id, -1))
+        if self.screen_id == "starchart" and self._star_page == 2 then
+            self._star_page = 1
+            UIManager:setDirty(self, "full")
+        else
+            self:show_screen(Logic.cycle_screen(self.screen_id, -1))
+        end
     end
     return true
 end
@@ -1819,6 +1843,8 @@ function Frame:_star_layout(L)
             { key = "star_lines", label = "星座線",
               y = toggles_y + row_h + math.floor(18 * L.scale), h = row_h },
         },
+        nav_y = toggles_y + 2 * row_h + math.floor(52 * L.scale),
+        nav_h = row_h,
     }
 end
 
@@ -1981,10 +2007,15 @@ function Frame:_paint_ecliptic(bb, L)
             jd = sun_tomorrow.sunrise - 30 / 1440 }
     end
 
+    local nav_h = math.floor(52 * L.scale)
+    draw_text(bb, "‹ 今の空", math.floor(28 * L.scale),
+        math.floor(8 * L.scale), math.floor(20 * L.scale), true, T.fg)
+    draw_text_fit(bb, "黄道図　2/2", L.w / 2, math.floor(10 * L.scale),
+        math.floor(300 * L.scale), math.floor(18 * L.scale), false, T.sub)
     local margin = math.floor(64 * L.scale)
-    local gap = math.floor(18 * L.scale)
-    local panel_h = math.floor((L.content_h - gap * (#panels + 1))
-        / math.max(#panels, 1))
+    local gap = math.floor(14 * L.scale)
+    local panel_h = math.floor((L.content_h - nav_h
+        - gap * (#panels + 1)) / math.max(#panels, 1))
     local planet_names = {
         mercury = "水星", venus = "金星", mars = "火星",
         jupiter = "木星", saturn = "土星", uranus = "天王星",
@@ -1992,7 +2023,7 @@ function Frame:_paint_ecliptic(bb, L)
     }
 
     for pi, panel in ipairs(panels) do
-        local top = gap + (pi - 1) * (panel_h + gap)
+        local top = nav_h + gap + (pi - 1) * (panel_h + gap)
         local header_h = math.floor(46 * L.scale)
         local az_h = math.floor(40 * L.scale)
         local plot_x = margin
@@ -2199,6 +2230,15 @@ function Frame:_paint_star(bb, L)
     draw_text_fit(bb, "タップで切替", info_x + info_w / 2,
         last.y + last.h + math.floor(14 * L.scale), info_w,
         math.floor(14 * L.scale), false, T.faint)
+    draw_text(bb, "黄道図 ›", info_x + math.floor(22 * L.scale),
+        sl.nav_y + math.floor(20 * L.scale), math.floor(20 * L.scale),
+        true, T.fg)
+    local page = "1/2"
+    local pw = text_width(page, math.floor(16 * L.scale), false)
+    draw_text(bb, page, info_x + info_w - pw.w - math.floor(22 * L.scale),
+        sl.nav_y + math.floor(24 * L.scale), math.floor(16 * L.scale),
+        false, T.sub)
+    bb:paintRect(info_x, sl.nav_y + sl.nav_h - 2, info_w, 2, T.line)
 end
 
 --------------------------------------------------------------------------
@@ -2646,8 +2686,8 @@ function Frame:_paint_help(bb, L, sl)
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
             { "　文字と星座線は右側の行タップで切替。", false },
-            { "黄道：日の入30分後と日の出30分前の空を", false },
-            { "　太陽の方位を中心に描き、惑星を把握する。", false },
+            { "星図2ページ目「黄道図」：日の入30分後と", false },
+            { "　日の出30分前の空を太陽の方位を中心に描く。", false },
             { "長い対角スワイプ／二本指タップで撮影。", false },
             { "", false },
             { "写真の入れ方", true },
@@ -2817,9 +2857,11 @@ function Frame:paintTo(bb, x, y)
         elseif self.screen_id == "weather" then
             self:_paint_weather(bb, L)
         elseif self.screen_id == "starchart" then
-            self:_paint_star(bb, L)
-        elseif self.screen_id == "ecliptic" then
-            self:_paint_ecliptic(bb, L)
+            if self._star_page == 2 then
+                self:_paint_ecliptic(bb, L)
+            else
+                self:_paint_star(bb, L)
+            end
         elseif self.screen_id == "settings" then
             self:_paint_settings(bb, L)
         else
