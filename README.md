@@ -64,4 +64,4 @@ lua5.1 tests/mock_smoke.lua
 
 ## ライセンス
 
-コードのライセンスは未決定である。同梱データの出典とライセンスは [NOTICE.md](NOTICE.md) に記す。星図データにはCC BY 4.0（Astro_Commons）とCC BY-SA 4.0（HYG Database）由来のものが含まれるため、データ部分の再配布時は各ライセンスに従うこと。
+コードは [MIT License](LICENSE) である。同梱データの出典とライセンスは [NOTICE.md](NOTICE.md) に記す。星図データにはCC BY 4.0（Astro_Commons）とCC BY-SA 4.0（HYG Database）由来のものが含まれるため、データ部分の再配布時は各ライセンスに従うこと。
