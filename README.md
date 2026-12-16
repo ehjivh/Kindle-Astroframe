@@ -45,3 +45,7 @@ lua5.1 tests/mock_smoke.lua
 - 恒星・星座データ（Phase 4で同梱予定）：Astro_Commons（CC BY 4.0）
 - 天気・警報データ（Phase 3）：気象庁防災情報JSON（出典明示の上で利用）
 - 天文計算（Phase 2）：Astro_Observing_MCP の計算コアを移植予定（Meeus『Astronomical Algorithms』、JPL近似ケプラー要素）
+
+## 保守経路（Tailscale）
+
+表示経路は端末完結型のままであり、Tailscaleには依存しない。写真やプラグイン更新の無線投入とSSH保守のために、KOReaderプラグイン版（本命）とKUAL拡張版（代替）の導入パッケージを `third_party/` に同梱した。方式の比較と制約は [docs/TAILSCALE.md](docs/TAILSCALE.md) を参照。実機導入は未実施である。

@@ -1,0 +1,106 @@
+{
+	"items": [
+		{
+			"name": "Tailscale",
+			"priority": 0,
+			"items": [
+				{
+					"name": "Start Tailscaled",
+					"priority": 1,
+					"items": [
+						{
+							"name": "Standard (Userspace)",
+							"priority": 1,
+							"action": "/mnt/us/extensions/tailscale/bin/start_tailscaled.sh",
+							"exitmenu": false,
+							"checked": true,
+							"refresh": false,
+							"status": true,
+							"internal": "status Start_Tailscaled_Standard"
+						},
+						{
+							"name": "Proxy Mode (SOCKS5/HTTP)",
+							"priority": 2,
+							"action": "/mnt/us/extensions/tailscale/bin/start_tailscaled_proxy.sh",
+							"exitmenu": false,
+							"checked": true,
+							"refresh": false,
+							"status": true,
+							"internal": "status Start_Tailscaled_Proxy"
+						},
+						{
+							"name": "Kernel TUN (if supported)",
+							"priority": 3,
+							"action": "/mnt/us/extensions/tailscale/bin/start_tailscaled_tun.sh",
+							"exitmenu": false,
+							"checked": true,
+							"refresh": false,
+							"status": true,
+							"internal": "status Start_Tailscaled_TUN"
+						}
+					]
+				},
+				{
+					"name": "Start Tailscale",
+					"priority": 2,
+					"action": "/mnt/us/extensions/tailscale/bin/start_tailscale.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Start_Tailscale"
+				},
+				{
+					"name": "Stop Tailscale",
+					"priority": 3,
+					"action": "/mnt/us/extensions/tailscale/bin/stop_tailscale.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Stop_Tailscale"
+				},
+				{
+					"name": "Stop Tailscaled",
+					"priority": 4,
+					"action": "/mnt/us/extensions/tailscale/bin/stop_tailscaled.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Stop_Tailscaled"
+				},
+				{
+					"name": "Receive Taildrop files",
+					"priority": 5,
+					"action": "/mnt/us/extensions/tailscale/bin/receive_taildrop_files.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Receive_Taildrop_Files"
+				},
+				{
+					"name": "Check Tailscale status",
+					"priority": 6,
+					"action": "/mnt/us/extensions/tailscale/bin/tailscale_status.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Check_Tailscale_Status"
+				},
+				{
+					"name": "Install / Update Binaries",
+					"priority": 7,
+					"action": "/mnt/us/extensions/tailscale/bin/update_tailscale.sh",
+					"exitmenu": false,
+					"checked": true,
+					"refresh": false,
+					"status": true,
+					"internal": "status Install_Update_Binaries"
+				}
+			]
+		}
+	]
+}

@@ -13,3 +13,9 @@
 - 実機未検証。Phase 0の実機情報固定（ファームウェア版、KOReader版、OTA遮断状態、時計のずれ）と、INSTALL.mdの実機確認項目が残っている。
 - KOReader APIの確認は本家リポジトリの現行ソースで行った（hello／autosuspend／keepaliveプラグイン、InputContainer、ImageWidget）。端末のKOReader版が古い場合はAPI差異があり得るため、Phase 0で版を固定する。
 - ホスト側検証：全Luaファイルの構文確認（luac5.1）、単体テスト1524件合格、KOReaderモジュールをスタブ化したモック起動テスト32件合格。構文確認で `pcall(ImageWidget:new, ...)` の誤りを1件検出して修正した。
+
+## 2026-12-16：Tailscale導入パッケージの同梱
+
+- PW3へのTailscale導入を検討した。カーネルにTUNがないためuserspace-networkingモードとなり、使えるのはinbound（Tailscale SSH、Taildrop）中心である。
+- KOReaderプラグイン版（victoria-riley-barnett/koreader-tailscale、コミット `952f0ca`、無改変）を本命とし、KUAL拡張版（mitanshu7/tailscale_kual、コミット `b0dcfea`、hostname固定とTaildrop引数展開の修正入り）を代替として、`third_party/` へ同梱した。比較は `docs/TAILSCALE.md` にある。
+- どちらも実機導入は未実施である。プラグイン版はPW3での動作報告が確認できていない。
