@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.13.3"
+local VERSION = "0.14.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -203,7 +203,8 @@ local function paint_battery(bb, cx, cy, scale, color)
     local w = math.floor(56 * scale)
     local h = math.floor(28 * scale)
     local label = string.format("%d%%%s", capacity, charging and "+" or "")
-    local lw = text_width(label, math.floor(15 * scale), false).w
+    local ldim = text_width(label, math.floor(15 * scale), false)
+    local lw = ldim.w
     local total = w + math.floor(10 * scale) + lw
     local x = math.floor(cx - total / 2)
     local y = math.floor(cy - h / 2)
@@ -220,7 +221,8 @@ local function paint_battery(bb, cx, cy, scale, color)
         bb:paintRect(x + 4, y + 4, fill_w, h - 8, color)
     end
     draw_text(bb, label, x + w + math.floor(10 * scale),
-        y + math.floor(2 * scale), math.floor(15 * scale), false, color)
+        y + math.floor((h - ldim.h) / 2) - math.floor(3 * scale),
+        math.floor(15 * scale), false, color)
     return total
 end
 
@@ -1313,8 +1315,9 @@ function Frame:_paint_calendar_day(bb, L)
         jd_time(sun.astronomical_dusk), jd_time(sun.astronomical_dawn)))
     ry = row(rx, ry, rw, "市民薄明 終了 / 開始", string.format("%s / %s",
         jd_time(sun.civil_dusk), jd_time(sun.civil_dawn)))
-    -- Planets up at the best time.
-    local jd_best = Astronomy.jd_from_unix(best.best_ts)
+    -- Planets visible at 20:00 on the selected day.
+    local jd_best = Astronomy.jd_from_unix(os.time{
+        year = sel.year, month = sel.month, day = sel.day, hour = 20 })
     local names = {
         mercury = "水星", venus = "金星", mars = "火星",
         jupiter = "木星", saturn = "土星", uranus = "天王星",
@@ -1332,14 +1335,72 @@ function Frame:_paint_calendar_day(bb, L)
         end
     end
     ry = ry + math.floor(8 * L.scale)
-    d = draw_text_fit(bb, string.format("%sに見える惑星",
-        os.date("%H:%M", best.best_ts)),
+    d = draw_text_fit(bb, "20:00に見える惑星",
         rx + rw / 2, ry, rw, math.floor(18 * L.scale), true, T.sub)
     ry = ry + d.h + math.floor(8 * L.scale)
     draw_text_fit(bb,
         #visible > 0 and table.concat(visible, "、") or "なし",
         rx + rw / 2, ry, rw, math.floor(17 * L.scale), false, T.sub)
-    draw_text_fit(bb, "タップでカレンダーへ戻る（天気は含まない）",
+    -- Weather for the selected day when it is within a week ahead.
+    local today = os.date("*t")
+    local sel_days = math.floor((os.time{ year = sel.year,
+        month = sel.month, day = sel.day, hour = 12 }
+        - os.time{ year = today.year, month = today.month,
+            day = today.day, hour = 12 }) / 86400 + 0.5)
+    if sel_days >= 0 and sel_days <= 7 then
+        local weather = self:_weather_data()
+        local date_str = string.format("%04d-%02d-%02d",
+            sel.year, sel.month, sel.day)
+        local line
+        if weather and weather.forecast then
+            for _, day in ipairs(weather.forecast.days) do
+                if day.date == date_str then
+                    local max_pop
+                    for _, pop in ipairs(day.pops or {}) do
+                        if not max_pop or pop.pop > max_pop then
+                            max_pop = pop.pop
+                        end
+                    end
+                    line = string.format("天気（気象庁） %s",
+                        day.weather or Weather.code_label(day.code))
+                    if max_pop then
+                        line = line .. string.format("  降水確率%d%%",
+                            max_pop)
+                    end
+                    if day.temp_min and day.temp_max then
+                        line = line .. string.format("  %d〜%d℃",
+                            day.temp_min, day.temp_max)
+                    elseif day.temp_max then
+                        line = line .. string.format("  最高%d℃",
+                            day.temp_max)
+                    end
+                    break
+                end
+            end
+            if not line then
+                for _, day in ipairs(weather.forecast.weekly or {}) do
+                    if day.date == date_str then
+                        line = string.format("天気（気象庁） %s",
+                            Weather.code_label(day.code))
+                        if day.pop then
+                            line = line .. string.format(
+                                "  降水確率%d%%", day.pop)
+                        end
+                        if day.temp_min and day.temp_max then
+                            line = line .. string.format("  %d〜%d℃",
+                                day.temp_min, day.temp_max)
+                        end
+                        break
+                    end
+                end
+            end
+        end
+        draw_text_fit(bb, line or "天気（気象庁） 予報を取得できていません",
+            L.w / 2, L.content_h - math.floor(104 * L.scale),
+            L.w - margin * 2, math.floor(17 * L.scale), true, T.fg)
+    end
+    draw_text_fit(bb,
+        "タップでカレンダーへ戻る（おすすめ時間に天気は含まない）",
         L.w / 2, L.content_h - math.floor(52 * L.scale),
         L.w - margin * 2, math.floor(14 * L.scale), false, T.faint)
 end
@@ -1486,7 +1547,7 @@ function Frame:_paint_astro(bb, L)
         math.floor(26 * L.scale), true)
     draw_text(bb, string.format("%s  輝面比 %.0f%%",
         phase.phase_name_ja, phase.illumination * 100),
-        margin + r * 2 + math.floor(28 * L.scale), ly + math.floor(52 * L.scale),
+        margin + r * 2 + math.floor(28 * L.scale), ly + math.floor(66 * L.scale),
         math.floor(19 * L.scale), false, T.sub)
     ly = ly + r * 2 + math.floor(28 * L.scale)
     ly = row(margin, ly, "月の出", jd_time(data.moon.moonrise))
@@ -1509,19 +1570,37 @@ function Frame:_paint_astro(bb, L)
     local ry = y
     draw_text(bb, "惑星（現在）", rx, ry, math.floor(22 * L.scale), true)
     ry = ry + math.floor(52 * L.scale)
+    -- Aligned table: name | magnitude | altitude | azimuth.
+    local col_mag = rx + math.floor(col_w * 0.42)
+    local col_alt = rx + math.floor(col_w * 0.68)
+    local col_az = rx + math.floor(col_w * 0.82)
+    local function cell_right(text, right_x, cy, size, bold, color)
+        local vw = text_width(text, size, bold)
+        draw_text(bb, text, right_x - vw.w, cy, size, bold, color)
+    end
+    local hsize = math.floor(15 * L.scale)
+    draw_text(bb, "惑星", rx, ry, hsize, false, T.sub)
+    cell_right("明るさ", col_mag, ry, hsize, false, T.sub)
+    cell_right("高度", col_alt, ry, hsize, false, T.sub)
+    draw_text(bb, "方角", col_az, ry, hsize, false, T.sub)
+    ry = ry + math.floor(38 * L.scale)
+    bb:paintRect(rx, ry, col_w - math.floor(24 * L.scale), 2, T.line)
+    ry = ry + math.floor(14 * L.scale)
     for _, key in ipairs(Astronomy.planet_keys()) do
         local pos = Astronomy.planet_position(key, jd)
         local h = Astronomy.equatorial_to_horizontal(
             pos.ra, pos.dec, jd, profile.lat, profile.lon)
         local up = h.altitude > 0
         local color = up and T.fg or T.sub
-        draw_text(bb, pos.name_ja, rx, ry, math.floor(21 * L.scale), up, color)
-        local value = string.format("%.1f等  高度%.0f° %s",
-            pos.magnitude, h.altitude, Astronomy.azimuth_name_ja(h.azimuth))
-        local vw = text_width(value, math.floor(20 * L.scale), false)
-        draw_text(bb, value, rx + col_w - vw.w - math.floor(24 * L.scale),
-            ry, math.floor(20 * L.scale), false, color)
-        ry = ry + math.floor(48 * L.scale)
+        local size = math.floor(20 * L.scale)
+        draw_text(bb, pos.name_ja, rx, ry, size, up, color)
+        cell_right(string.format("%.1f等", pos.magnitude),
+            col_mag, ry, size, false, color)
+        cell_right(string.format("%.0f°", h.altitude),
+            col_alt, ry, size, false, color)
+        draw_text(bb, Astronomy.azimuth_name_ja(h.azimuth),
+            col_az, ry, size, false, color)
+        ry = ry + math.floor(46 * L.scale)
     end
     ry = ry + math.floor(10 * L.scale)
     draw_text(bb, "高度が負の惑星は地平線下", rx, ry,
@@ -1892,10 +1971,6 @@ function Frame:_paint_star(bb, L)
 
     for _, row in ipairs(sl.toggles) do
         local on = self.settings:get(row.key)
-        -- Bordered row: white frame, black inside.
-        bb:paintRect(info_x, row.y, info_w, row.h, T.fg)
-        bb:paintRect(info_x + 2, row.y + 2, info_w - 4, row.h - 4,
-            T.bg)
         draw_text(bb, row.label, info_x + math.floor(22 * L.scale),
             row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
             false, T.fg)
@@ -1905,6 +1980,7 @@ function Frame:_paint_star(bb, L)
             info_x + info_w - sw.w - math.floor(22 * L.scale),
             row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
             true, on and T.fg or T.faint)
+        bb:paintRect(info_x, row.y + row.h - 2, info_w, 2, T.line)
     end
     local last = sl.toggles[#sl.toggles]
     draw_text_fit(bb, "タップで切替", info_x + info_w / 2,
@@ -2279,9 +2355,13 @@ function Frame:_paint_settings(bb, L)
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local sl = self:_settings_layout(L)
     local page = self._settings_page or 1
-    draw_text_fit(bb, string.format("設定（%d／2）", page),
+    draw_text_fit(bb, string.format("設定（%d／3）", page),
         L.w / 2, math.floor(44 * L.scale),
         L.w - sl.margin * 2, math.floor(32 * L.scale), true)
+    if page == 3 then
+        self:_paint_help(bb, L, sl)
+        return
+    end
     local rows = self:_settings_rows(page)
     local font_size = math.floor(21 * L.scale)
     for i, row in ipairs(rows) do
@@ -2299,7 +2379,8 @@ function Frame:_paint_settings(bb, L)
             sl.row_w, 2, T.line)
     end
     local nav_y = sl.top + 10 * sl.row_h + math.floor(16 * L.scale)
-    draw_text_fit(bb, page == 1 and "次のページ ›" or "‹ 前のページ",
+    draw_text_fit(bb, page == 1 and "次のページ ›"
+            or "次のページ（ヘルプ） ›",
         sl.margin + sl.row_w / 2, nav_y,
         sl.row_w, math.floor(18 * L.scale), true, T.sub)
     draw_text_fit(bb, page == 1
@@ -2332,12 +2413,76 @@ function Frame:_paint_settings(bb, L)
     end
 end
 
+-- Help (settings page 3): specification and operation summary.
+function Frame:_paint_help(bb, L, sl)
+    local T = self:_theme()
+    local margin = sl.margin
+    local col_w = math.floor((L.w - margin * 2
+        - math.floor(64 * L.scale)) / 2)
+    local columns = {
+        {
+            { "画面と操作", true },
+            { "下のボタン帯と左右スワイプで画面を切り替える。", false },
+            { "ホーム：写真（タップで送り、長押しで送り停止）", false },
+            { "　または星図。時刻・月・天気の要約を表示。", false },
+            { "カレンダー：日を押すと月・天文情報と", false },
+            { "　おすすめ観望時間、20時の惑星を表示。", false },
+            { "時計：タップでデジタル／アナログ切替。", false },
+            { "天文：月・太陽・惑星の現在位置。", false },
+            { "天気：気象庁の予報・週間予報・警報注意報。", false },
+            { "星図「今の空」：天頂中心、北が上、東が左。", false },
+            { "　文字と星座線は右側の行タップで切替。", false },
+            { "長い対角スワイプ／二本指タップで撮影。", false },
+            { "", false },
+            { "写真の入れ方", true },
+            { "documents/astroframe/photos/ へ", false },
+            { "JPEG／PNGを入れる（USB接続でコピー）。", false },
+            { "外部へ送信する機能はない。", false },
+        },
+        {
+            { "自動動作と電源", true },
+            { "時間帯で自動切替（朝は天気、昼はホーム、", false },
+            { "　夜は星図、深夜は時計）。手動後は30分保持。", false },
+            { "警報・注意報の新規発表でホームへ戻る。", false },
+            { "深夜減光：23〜6時にフロントライトを落とす。", false },
+            { "常時給電ではスリープを抑止する。", false },
+            { "電池モードでは20分ごとに起床して更新する。", false },
+            { "30分ごとに全面リフレッシュし残像を防ぐ。", false },
+            { "", false },
+            { "データと精度", true },
+            { "天気は気象庁JSONを端末が直接取得する。", false },
+            { "取得失敗時は前回値と取得時刻を表示する。", false },
+            { "天文計算は観望支援用の精度（月約0.3度、", false },
+            { "　惑星約0.1度、出没は数分程度）。", false },
+            { "星座線は日本式（藤井結び）。", false },
+            { "アップデートは設定1ページ目から確認する。", false },
+            { "コードはMIT License。出典はNOTICE.md。", false },
+        },
+    }
+    for ci, column in ipairs(columns) do
+        local x = margin + (ci - 1) * (col_w + math.floor(64 * L.scale))
+        local y = sl.top
+        for _, line in ipairs(column) do
+            if line[1] ~= "" then
+                draw_text(bb, line[1], x, y,
+                    math.floor((line[2] and 19 or 16) * L.scale),
+                    line[2], line[2] and T.fg or T.sub)
+            end
+            y = y + math.floor((line[2] and 48 or 40) * L.scale)
+        end
+    end
+    local nav_y = sl.top + 10 * sl.row_h + math.floor(16 * L.scale)
+    draw_text_fit(bb, "最初のページへ ›",
+        margin + sl.row_w / 2, nav_y,
+        sl.row_w, math.floor(18 * L.scale), true, T.sub)
+end
+
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
     local nav_y = sl.top + 10 * sl.row_h
     if y >= nav_y and x >= sl.margin
         and x <= sl.margin + sl.row_w then
-        self._settings_page = (self._settings_page or 1) == 1 and 2 or 1
+        self._settings_page = (self._settings_page or 1) % 3 + 1
         UIManager:setDirty(self, "full")
         return
     end
