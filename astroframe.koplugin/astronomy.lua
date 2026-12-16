@@ -76,6 +76,12 @@ local function ecliptic_to_equatorial(lambda, beta, jd)
     return norm360(ra), dec
 end
 
+-- Point on the ecliptic (beta = 0) at ecliptic longitude lambda.
+function Astronomy.ecliptic_point(lambda, jd)
+    local ra, dec = ecliptic_to_equatorial(norm360(lambda), 0.0, jd)
+    return { ra = ra, dec = dec }
+end
+
 function Astronomy.sun_position(jd)
     local n = jd - 2451545.0
     local l = norm360(280.460 + 0.9856474 * n)

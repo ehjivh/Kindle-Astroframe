@@ -208,7 +208,7 @@ check("current photo chosen", frame.current_photo ~= nil)
 local bb = { rects = 0 }
 function bb:paintRect() self.rects = self.rects + 1 end
 
-for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart", "settings" }) do
+for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart", "ecliptic", "settings" }) do
     frame:show_screen(id)
     frame:paintTo(bb, 0, 0)
     check("paint " .. id, frame.screen_id == id
@@ -219,11 +219,11 @@ check("paint drew rects", bb.rects > 0)
 -- Tap the settings button (7th of 8), then the location row.
 local L = frame:_layout()
 frame:show_screen("home")
-frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
+frame:onTap({ pos = { x = math.floor(1448 * 7.5 / 9), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.14.1")
+    info[1].label == "astroframe" and info[1].value == "v0.15.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -321,7 +321,7 @@ check("analog clock off", plugin.settings:get("clock_analog") == false)
 -- Light theme paints every screen without error.
 plugin.settings:set("theme", "light")
 for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather",
-    "starchart", "settings" }) do
+    "starchart", "ecliptic", "settings" }) do
     frame:show_screen(id)
     frame:paintTo(bb, 0, 0)
     check("paint light " .. id, frame.last_paint_error == nil)

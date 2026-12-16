@@ -38,7 +38,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.14.1"
+local VERSION = "0.15.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -65,6 +65,7 @@ local BUTTONS = {
     { id = "astro", label = "天文" },
     { id = "weather", label = "天気" },
     { id = "starchart", label = "星図" },
+    { id = "ecliptic", label = "黄道" },
     { id = "settings", label = "設定" },
     { id = "close", label = "閉じる" },
 }
@@ -510,7 +511,8 @@ function Frame:_schedule_minute_tick()
             UIManager:setDirty(self, "full")
         elseif self.screen_id == "home" or self.screen_id == "clock"
             or self.screen_id == "calendar" or self.screen_id == "astro"
-            or self.screen_id == "starchart" then
+            or self.screen_id == "starchart"
+            or self.screen_id == "ecliptic" then
             UIManager:setDirty(self, "ui")
         end
         self:_schedule_minute_tick()
@@ -1952,6 +1954,217 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
 
 end
 
+-- Ecliptic chart: the sky around the Sun's azimuth 30 minutes after
+-- sunset (top) and 30 minutes before sunrise (bottom), so planets
+-- near the ecliptic can be grasped at dusk and dawn. Horizontal axis
+-- is azimuth (center = Sun), vertical axis is altitude 0-50 degrees.
+function Frame:_paint_ecliptic(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local profile = self:_profile()
+    local show_labels = self.settings:get("star_labels")
+    local show_lines = self.settings:get("star_lines")
+    local today = os.date("*t")
+    local midnight = os.time{ year = today.year, month = today.month,
+        day = today.day, hour = 0, min = 0, sec = 0 }
+    local sun_today = Astronomy.sun_events(profile.lat, profile.lon,
+        Astronomy.jd_from_unix(midnight))
+    local sun_tomorrow = Astronomy.sun_events(profile.lat, profile.lon,
+        Astronomy.jd_from_unix(midnight + 86400))
+    local panels = {}
+    if sun_today.sunset then
+        panels[#panels + 1] = { title = "日の入30分後",
+            jd = sun_today.sunset + 30 / 1440 }
+    end
+    if sun_tomorrow.sunrise then
+        panels[#panels + 1] = { title = "日の出30分前",
+            jd = sun_tomorrow.sunrise - 30 / 1440 }
+    end
+
+    local margin = math.floor(64 * L.scale)
+    local gap = math.floor(18 * L.scale)
+    local panel_h = math.floor((L.content_h - gap * (#panels + 1))
+        / math.max(#panels, 1))
+    local planet_names = {
+        mercury = "水星", venus = "金星", mars = "火星",
+        jupiter = "木星", saturn = "土星", uranus = "天王星",
+        neptune = "海王星",
+    }
+
+    for pi, panel in ipairs(panels) do
+        local top = gap + (pi - 1) * (panel_h + gap)
+        local header_h = math.floor(46 * L.scale)
+        local az_h = math.floor(40 * L.scale)
+        local plot_x = margin
+        local plot_w = L.w - margin - math.floor(28 * L.scale)
+        local plot_y = top + header_h
+        local plot_h = panel_h - header_h - az_h
+        local jd = panel.jd
+        local sun = Astronomy.sun_position(jd)
+        local sun_h = Astronomy.equatorial_to_horizontal(
+            sun.ra, sun.dec, jd, profile.lat, profile.lon)
+        local center_az = sun_h.azimuth
+        local ts = Astronomy.jd_to_unix(jd)
+
+        -- Header bar
+        bb:paintRect(0, top, L.w, header_h, T.fg)
+        draw_text(bb, panel.title, math.floor(28 * L.scale),
+            top + math.floor(6 * L.scale),
+            math.floor(22 * L.scale), true, T.bg)
+        local right = string.format("%s  中心方位 %.0f°  %s",
+            os.date("%m/%d %H:%M", ts), center_az, profile.label)
+        local rw = text_width(right, math.floor(18 * L.scale), false)
+        draw_text(bb, right, L.w - rw.w - math.floor(28 * L.scale),
+            top + math.floor(9 * L.scale),
+            math.floor(18 * L.scale), false, T.bg)
+
+        local function project(ra, dec)
+            local h = Astronomy.equatorial_to_horizontal(
+                ra, dec, jd, profile.lat, profile.lon)
+            local d = (h.azimuth - center_az + 540) % 360 - 180
+            if d < -62 or d > 62 or h.altitude < -3
+                or h.altitude > 52 then
+                return nil
+            end
+            local x = plot_x + (d + 60) / 120 * plot_w
+            local y = plot_y + plot_h
+                - math.max(h.altitude, 0) / 50 * plot_h
+            return x, y, h.altitude
+        end
+        local function line(x1, y1, x2, y2, color, thick)
+            local steps = math.max(1, math.floor(math.max(
+                math.abs(x2 - x1), math.abs(y2 - y1))))
+            for i = 0, steps do
+                local t = i / steps
+                bb:paintRect(math.floor(x1 + (x2 - x1) * t),
+                    math.floor(y1 + (y2 - y1) * t),
+                    thick or 2, thick or 2, color)
+            end
+        end
+
+        -- Grid: altitude lines with labels, azimuth lines.
+        for alt = 0, 50, 10 do
+            local y = plot_y + plot_h - alt / 50 * plot_h
+            bb:paintRect(plot_x, math.floor(y), plot_w,
+                alt == 0 and 3 or 1, alt == 0 and T.fg or T.line)
+            if alt > 0 then
+                draw_text(bb, alt .. "°",
+                    math.floor(8 * L.scale), y - math.floor(12 * L.scale),
+                    math.floor(13 * L.scale), false, T.sub)
+            end
+        end
+        for d = -60, 60, 15 do
+            local x = plot_x + (d + 60) / 120 * plot_w
+            bb:paintRect(math.floor(x), plot_y, 1, plot_h, T.line)
+        end
+        -- Cardinal labels along the bottom, aligned to absolute azimuth.
+        local az = math.ceil((center_az - 60) / 22.5) * 22.5
+        while az <= center_az + 60 do
+            local d = (az - center_az + 540) % 360 - 180
+            local x = plot_x + (d + 60) / 120 * plot_w
+            local name = Astronomy.azimuth_name_ja(az % 360)
+            local bold = (name == "東" or name == "西"
+                or name == "南" or name == "北")
+            draw_text_fit(bb, name, x,
+                plot_y + plot_h + math.floor(8 * L.scale),
+                math.floor(110 * L.scale), math.floor(15 * L.scale),
+                bold, bold and T.fg or T.sub)
+            az = az + 22.5
+        end
+
+        -- Ecliptic curve.
+        local prev_x, prev_y
+        for lambda = 0, 360, 2 do
+            local pt = Astronomy.ecliptic_point(lambda, jd)
+            local x, y = project(pt.ra, pt.dec)
+            if x and prev_x then
+                line(prev_x, prev_y, x, y, T.sub, 3)
+            end
+            prev_x, prev_y = x, y
+        end
+
+        -- Stars, constellation lines and names.
+        local projected = {}
+        for i, star in ipairs(StarData.stars) do
+            local x, y, alt = project(star[1], star[2])
+            if x then
+                projected[i] = { x = x, y = y, alt = alt, mag = star[3] }
+            end
+        end
+        local centroids = {}
+        for _, seg in ipairs(StarData.segments) do
+            local a, b = projected[seg[2]], projected[seg[3]]
+            if a and b then
+                if show_lines then
+                    line(a.x, a.y, b.x, b.y, T.faint)
+                end
+                local c = centroids[seg[1]]
+                if not c then
+                    c = { x = 0, y = 0, n = 0 }
+                    centroids[seg[1]] = c
+                end
+                c.x = c.x + a.x + b.x
+                c.y = c.y + a.y + b.y
+                c.n = c.n + 2
+            end
+        end
+        for _, p in pairs(projected) do
+            local size = p.mag < 0 and 7 or p.mag < 1 and 6
+                or p.mag < 2 and 5 or p.mag < 3 and 4 or 3
+            size = math.max(2, math.floor(size * L.scale))
+            bb:paintRect(math.floor(p.x - size / 2),
+                math.floor(p.y - size / 2), size, size, T.fg)
+        end
+        if show_labels then
+            for abbr, c in pairs(centroids) do
+                if c.n >= 4 then
+                    local name = StarData.constellation_names[abbr]
+                    if name then
+                        draw_text_fit(bb, name, c.x / c.n, c.y / c.n,
+                            math.floor(150 * L.scale),
+                            math.floor(15 * L.scale), false, T.sub)
+                    end
+                end
+            end
+            for _, bright in ipairs(StarData.bright) do
+                local p = projected[bright[1]]
+                if p and bright[3] < 1.5 then
+                    draw_text(bb, bright[2], p.x + 8, p.y - 8,
+                        math.floor(14 * L.scale), false, T.fg)
+                end
+            end
+        end
+
+        -- Moon and planets with names (the point of this chart).
+        local moon = Astronomy.moon_position(jd)
+        local mx, my = project(moon.ra, moon.dec)
+        if mx then
+            local phase = Astronomy.moon_phase(jd)
+            paint_moon(bb, math.floor(mx), math.floor(my),
+                math.floor(15 * L.scale), phase.illumination,
+                phase.is_waxing, T.moon_lit, Blitbuffer.COLOR_BLACK, GRAY)
+            draw_text(bb, "月", mx + 18, my - 10,
+                math.floor(15 * L.scale), true, T.fg)
+        end
+        for _, key in ipairs(Astronomy.planet_keys()) do
+            local pos = Astronomy.planet_position(key, jd)
+            local x, y, alt = project(pos.ra, pos.dec)
+            if x and alt > -1 then
+                local r = math.floor(7 * L.scale)
+                for dy = -r, r do
+                    local half = math.floor(math.sqrt(
+                        math.max(0, r * r - dy * dy)))
+                    bb:paintRect(math.floor(x - half),
+                        math.floor(y + dy), half * 2, 1, T.fg)
+                end
+                draw_text(bb, planet_names[key], x + r + 6,
+                    y - math.floor(24 * L.scale),
+                    math.floor(16 * L.scale), true, T.fg)
+            end
+        end
+    end
+end
+
 function Frame:_paint_star(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
@@ -2433,6 +2646,8 @@ function Frame:_paint_help(bb, L, sl)
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
             { "　文字と星座線は右側の行タップで切替。", false },
+            { "黄道：日の入30分後と日の出30分前の空を", false },
+            { "　太陽の方位を中心に描き、惑星を把握する。", false },
             { "長い対角スワイプ／二本指タップで撮影。", false },
             { "", false },
             { "写真の入れ方", true },
@@ -2603,6 +2818,8 @@ function Frame:paintTo(bb, x, y)
             self:_paint_weather(bb, L)
         elseif self.screen_id == "starchart" then
             self:_paint_star(bb, L)
+        elseif self.screen_id == "ecliptic" then
+            self:_paint_ecliptic(bb, L)
         elseif self.screen_id == "settings" then
             self:_paint_settings(bb, L)
         else
