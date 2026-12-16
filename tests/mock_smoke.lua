@@ -365,7 +365,7 @@ local menu_items = {}
 plugin:addToMainMenu(menu_items)
 check("menu built", menu_items.astroframe ~= nil
     and #menu_items.astroframe.sub_item_table == 7)
-check("info text builds", plugin:_info_text():find("Phase 1") ~= nil)
+check("info text builds", plugin:_info_text():find("出典") ~= nil)
 
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
