@@ -5,11 +5,11 @@ unit-tested on a host Lua interpreter (see tests/run_tests.lua).
 
 local Logic = {}
 
-Logic.SCREENS = { "home", "photo", "clock", "astro", "weather", "starchart" }
+Logic.SCREENS = { "home", "calendar", "clock", "astro", "weather", "starchart" }
 
 Logic.SCREEN_LABELS = {
     home = "ホーム",
-    photo = "写真",
+    calendar = "カレンダー",
     clock = "時計",
     astro = "天文",
     weather = "天気",
@@ -67,6 +67,69 @@ function Logic.shuffled(list, rand)
     for i = #out, 2, -1 do
         local j = rand(i)
         out[i], out[j] = out[j], out[i]
+    end
+    return out
+end
+
+-- Japanese national holidays (computed; equinox days use the standard
+-- approximation valid 1980-2099). Returns a map day -> name for a month,
+-- including substitute holidays (振替休日) and citizen's holidays (国民の休日).
+local function nth_monday(year, month, n)
+    local wday = os.date("*t", os.time{
+        year = year, month = month, day = 1, hour = 12 }).wday
+    local first_monday = 1 + (9 - wday) % 7
+    return first_monday + (n - 1) * 7
+end
+
+local function equinox_day(year, spring)
+    local base = spring and 20.8431 or 23.2488
+    return math.floor(base + 0.242194 * (year - 1980)
+        - math.floor((year - 1980) / 4))
+end
+
+function Logic.holidays_in_month(year, month)
+    local fixed = {
+        [1] = { [1] = "元日" },
+        [2] = { [11] = "建国記念の日", [23] = "天皇誕生日" },
+        [4] = { [29] = "昭和の日" },
+        [5] = { [3] = "憲法記念日", [4] = "みどりの日", [5] = "こどもの日" },
+        [8] = { [11] = "山の日" },
+        [11] = { [3] = "文化の日", [23] = "勤労感謝の日" },
+    }
+    local out = {}
+    for day, name in pairs(fixed[month] or {}) do
+        out[day] = name
+    end
+    if month == 1 then out[nth_monday(year, 1, 2)] = "成人の日" end
+    if month == 7 then out[nth_monday(year, 7, 3)] = "海の日" end
+    if month == 9 then out[nth_monday(year, 9, 3)] = "敬老の日" end
+    if month == 10 then out[nth_monday(year, 10, 2)] = "スポーツの日" end
+    if month == 3 then out[equinox_day(year, true)] = "春分の日" end
+    if month == 9 then out[equinox_day(year, false)] = "秋分の日" end
+    -- Substitute holidays: a holiday on Sunday moves to the next
+    -- non-holiday weekday.
+    local days_in_month = os.date("*t", os.time{
+        year = year, month = month + 1, day = 0, hour = 12 }).day
+    local substitutes = {}
+    for day in pairs(out) do
+        local wday = os.date("*t", os.time{
+            year = year, month = month, day = day, hour = 12 }).wday
+        if wday == 1 then
+            local d = day + 1
+            while d <= days_in_month and out[d] do d = d + 1 end
+            if d <= days_in_month then substitutes[d] = "振替休日" end
+        end
+    end
+    for day, name in pairs(substitutes) do
+        if not out[day] then out[day] = name end
+    end
+    -- Citizen's holidays: a weekday sandwiched between two holidays.
+    for day = 2, days_in_month - 1 do
+        if not out[day] and out[day - 1] and out[day + 1] then
+            local wday = os.date("*t", os.time{
+                year = year, month = month, day = day, hour = 12 }).wday
+            if wday ~= 1 then out[day] = "国民の休日" end
+        end
     end
     return out
 end

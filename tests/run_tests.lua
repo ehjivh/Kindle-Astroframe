@@ -45,7 +45,7 @@ eq("button_at outside right", Logic.button_at(1448, 1448, 8), nil)
 eq("button_at outside left", Logic.button_at(-1, 1448, 8), nil)
 
 -- Screen cycling wraps both ways
-eq("cycle forward", Logic.cycle_screen("home", 1), "photo")
+eq("cycle forward", Logic.cycle_screen("home", 1), "calendar")
 eq("cycle wrap forward", Logic.cycle_screen("starchart", 1), "home")
 eq("cycle wrap back", Logic.cycle_screen("home", -1), "starchart")
 eq("cycle unknown", Logic.cycle_screen("nope", 1), "home")
@@ -234,6 +234,17 @@ eq("warnings other municipality",
     Weather.parse_warnings(warning_fixture, "3030400")[1].name, "大雨警報")
 eq("warnings none",
     #Weather.parse_warnings(warning_fixture, "3020100"), 0)
+
+
+-- Calendar holidays (2026 known values).
+eq("holiday new year", Logic.holidays_in_month(2026, 1)[1], "元日")
+eq("holiday coming of age", Logic.holidays_in_month(2026, 1)[12], "成人の日")
+eq("holiday equinox spring", Logic.holidays_in_month(2026, 3)[20], "春分の日")
+eq("holiday golden week substitute",
+    Logic.holidays_in_month(2026, 5)[6], "振替休日")
+eq("holiday citizen 2026-09-22",
+    Logic.holidays_in_month(2026, 9)[22], "国民の休日")
+eq("holiday equinox autumn", Logic.holidays_in_month(2026, 9)[23], "秋分の日")
 
 
 if failures > 0 then

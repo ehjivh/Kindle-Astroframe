@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.4.0"
+local VERSION = "0.5.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -52,7 +52,7 @@ local DEFAULTS = {
 
 local BUTTONS = {
     { id = "home", label = "ホーム" },
-    { id = "photo", label = "写真" },
+    { id = "calendar", label = "カレンダー" },
     { id = "clock", label = "時計" },
     { id = "astro", label = "天文" },
     { id = "weather", label = "天気" },
@@ -61,9 +61,7 @@ local BUTTONS = {
     { id = "close", label = "閉じる" },
 }
 
-local PLACEHOLDERS = {
-    starchart = { title = "星図", body = "Phase 4で実装予定\n（日本式星座線）" },
-}
+local PLACEHOLDERS = {}
 
 --------------------------------------------------------------------------
 -- Settings
@@ -306,8 +304,8 @@ function Frame:_schedule_minute_tick()
         if self._minute_count % 30 == 0 then
             UIManager:setDirty(self, "full")
         elseif self.screen_id == "home" or self.screen_id == "clock"
-            or self.screen_id == "photo" or self.screen_id == "astro"
-            or self.screen_id == "star" then
+            or self.screen_id == "calendar" or self.screen_id == "astro"
+            or self.screen_id == "starchart" then
             UIManager:setDirty(self, "ui")
         end
         self:_schedule_minute_tick()
@@ -318,7 +316,7 @@ function Frame:_schedule_photo_tick()
     local interval = self.settings:get("photo_interval") or 600
     self:_schedule(interval, function()
         if not self.settings:get("photo_paused")
-            and (self.screen_id == "home" or self.screen_id == "photo") then
+            and self.screen_id == "home" then
             self:advance_photo()
         end
         self:_schedule_photo_tick()
@@ -361,7 +359,19 @@ function Frame:onTap(ges)
         end
         return true
     end
-    if self.screen_id == "photo" or self.screen_id == "home" then
+    if self.screen_id == "calendar" then
+        -- Left/right edges change month, center returns to this month.
+        if x < L.w * 0.18 then
+            self._cal_offset = (self._cal_offset or 0) - 1
+        elseif x > L.w * 0.82 then
+            self._cal_offset = (self._cal_offset or 0) + 1
+        else
+            self._cal_offset = 0
+        end
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+    if self.screen_id == "home" then
         self:advance_photo()
     end
     return true
@@ -370,7 +380,7 @@ end
 function Frame:onHold(ges)
     local L = self:_layout()
     if ges.pos.y < L.content_h
-        and (self.screen_id == "photo" or self.screen_id == "home") then
+        and self.screen_id == "home" then
         local paused = not self.settings:get("photo_paused")
         self.settings:set("photo_paused", paused)
         UIManager:setDirty(self, "ui")
@@ -716,6 +726,91 @@ function Frame:_paint_photo_screen(bb, L)
         string.format("%s  %s", Logic.format_date_ja(t), Logic.format_time(t)),
         math.floor(24 * L.scale), L.content_h - strip_h + math.floor(10 * L.scale),
         math.floor(20 * L.scale))
+end
+
+function Frame:_paint_calendar(bb, L)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local now = os.date("*t")
+    local offset = self._cal_offset or 0
+    local year = now.year + math.floor((now.month - 1 + offset) / 12)
+    local month = (now.month - 1 + offset) % 12 + 1
+    local margin = math.floor(70 * L.scale)
+    local y = math.floor(36 * L.scale)
+    draw_text(bb, "◀", margin, y, math.floor(26 * L.scale), true, GRAY)
+    draw_text(bb, "▶", L.w - margin - math.floor(40 * L.scale), y,
+        math.floor(26 * L.scale), true, GRAY)
+    local d = draw_text_fit(bb, string.format("%d年%d月", year, month),
+        L.w / 2, y, L.w - margin * 2, math.floor(36 * L.scale), true)
+    y = y + d.h + math.floor(30 * L.scale)
+
+    local col_w = (L.w - margin * 2) / 7
+    for i = 1, 7 do
+        local color = i == 1 and GRAY or Blitbuffer.COLOR_BLACK
+        draw_text_fit(bb, Logic.WEEKDAYS_JA[i],
+            margin + col_w * (i - 0.5), y, col_w - 8,
+            math.floor(20 * L.scale), true, color)
+    end
+    y = y + math.floor(52 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
+    y = y + math.floor(18 * L.scale)
+
+    local first_wday = os.date("*t", os.time{
+        year = year, month = month, day = 1, hour = 12 }).wday
+    local days_in_month = os.date("*t", os.time{
+        year = year, month = month + 1, day = 0, hour = 12 }).day
+    local holidays = Logic.holidays_in_month(year, month)
+    local rows = math.ceil((first_wday - 1 + days_in_month) / 7)
+    local row_h = (L.content_h - y - math.floor(30 * L.scale)) / rows
+    for day = 1, days_in_month do
+        local cell = first_wday - 2 + day
+        local col = cell % 7
+        local row = math.floor(cell / 7)
+        local cx = margin + col_w * (col + 0.5)
+        local cy = y + row_h * row
+        local is_today = offset == 0 and day == now.day
+        if is_today then
+            local r = math.floor(34 * L.scale)
+            for dy = -r, r do
+                local half = math.floor(math.sqrt(
+                    math.max(0, r * r - dy * dy)))
+                bb:paintRect(cx - half, cy + math.floor(30 * L.scale) + dy,
+                    half * 2, 1, Blitbuffer.COLOR_BLACK)
+            end
+        end
+        local color = Blitbuffer.COLOR_BLACK
+        if is_today then
+            color = Blitbuffer.COLOR_WHITE
+        elseif col == 0 or holidays[day] then
+            color = GRAY
+        end
+        draw_text_fit(bb, tostring(day), cx, cy, col_w - 8,
+            math.floor(30 * L.scale), is_today or holidays[day] ~= nil,
+            color)
+        if holidays[day] then
+            draw_text_fit(bb, holidays[day], cx,
+                cy + math.floor(58 * L.scale), col_w - 6,
+                math.floor(14 * L.scale), false, GRAY)
+        end
+        -- Moon phase marker on the quarter days.
+        local jd = Astronomy.jd_from_unix(os.time{
+            year = year, month = month, day = day, hour = 12 })
+        local age = Astronomy.moon_phase(jd).age
+        local marker
+        if age < 0.75 or age > 28.78 then marker = "新月"
+        elseif math.abs(age - 7.38) < 0.75 then marker = "上弦"
+        elseif math.abs(age - 14.77) < 0.75 then marker = "満月"
+        elseif math.abs(age - 22.15) < 0.75 then marker = "下弦" end
+        if marker then
+            local phase = Astronomy.moon_phase(jd)
+            paint_moon(bb, math.floor(cx - 34 * L.scale),
+                math.floor(cy + 88 * L.scale), math.floor(13 * L.scale),
+                phase.illumination, phase.is_waxing,
+                LIGHT_GRAY, Blitbuffer.COLOR_BLACK, GRAY)
+            draw_text(bb, marker, cx - math.floor(12 * L.scale),
+                cy + math.floor(76 * L.scale), math.floor(14 * L.scale),
+                false, GRAY)
+        end
+    end
 end
 
 function Frame:_paint_clock(bb, L)
@@ -1197,15 +1292,15 @@ function Frame:paintTo(bb, x, y)
         self.dimen.w, self.dimen.h = L.w, L.h
         if self.screen_id == "home" then
             self:_paint_home(bb, L)
-        elseif self.screen_id == "photo" then
-            self:_paint_photo_screen(bb, L)
+        elseif self.screen_id == "calendar" then
+            self:_paint_calendar(bb, L)
         elseif self.screen_id == "clock" then
             self:_paint_clock(bb, L)
         elseif self.screen_id == "astro" then
             self:_paint_astro(bb, L)
         elseif self.screen_id == "weather" then
             self:_paint_weather(bb, L)
-        elseif self.screen_id == "star" then
+        elseif self.screen_id == "starchart" then
             self:_paint_star(bb, L)
         else
             self:_paint_placeholder(bb, L, PLACEHOLDERS[self.screen_id])

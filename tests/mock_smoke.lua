@@ -195,7 +195,7 @@ check("current photo chosen", frame.current_photo ~= nil)
 local bb = { rects = 0 }
 function bb:paintRect() self.rects = self.rects + 1 end
 
-for _, id in ipairs({ "home", "photo", "clock", "astro", "weather", "starchart" }) do
+for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart" }) do
     frame:show_screen(id)
     frame:paintTo(bb, 0, 0)
     check("paint " .. id, frame.screen_id == id)
@@ -221,7 +221,7 @@ check("hold resumes photo advance", plugin.settings:get("photo_paused") == false
 
 -- Swipe cycles screens.
 frame:onSwipe({ direction = "west" })
-check("swipe west to photo", frame.screen_id == "photo")
+check("swipe west to calendar", frame.screen_id == "calendar")
 frame:onSwipe({ direction = "east" })
 check("swipe east back home", frame.screen_id == "home")
 
