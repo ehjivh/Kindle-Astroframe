@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.8.0"
+local VERSION = "0.9.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -47,6 +47,8 @@ local DEFAULTS = {
     power_mode = "mains", -- "mains" (keep awake) or "battery" (allow sleep)
     rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
     autostart = false,
+    theme = "dark", -- "dark" or "light"
+    clock_analog = false,
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
     photo_dir = nil, -- nil = Photos.default_dir()
@@ -103,12 +105,14 @@ end
 -- Drawing helpers
 --------------------------------------------------------------------------
 
+local default_fg = Blitbuffer.COLOR_BLACK
+
 local function draw_text(bb, text, x, y, size, bold, color)
     local face = Font:getFace(bold and "tfont" or "cfont", size)
     local w = TextWidget:new{
         text = text,
         face = face,
-        fgcolor = color or Blitbuffer.COLOR_BLACK,
+        fgcolor = color or default_fg,
     }
     local dimen = w:getSize()
     w:paintTo(bb, x, y)
@@ -121,7 +125,7 @@ local function draw_text_centered(bb, text, cx, y, size, bold, color)
     local w = TextWidget:new{
         text = text,
         face = face,
-        fgcolor = color or Blitbuffer.COLOR_BLACK,
+        fgcolor = color or default_fg,
     }
     local dimen = w:getSize()
     w:paintTo(bb, math.floor(cx - dimen.w / 2), y)
@@ -143,7 +147,7 @@ local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
         local face = Font:getFace(bold and "tfont" or "cfont", size)
         local w = TextWidget:new{
             text = text, face = face,
-            fgcolor = color or Blitbuffer.COLOR_BLACK,
+            fgcolor = color or default_fg,
         }
         dimen = w:getSize()
         if dimen.w <= max_w then
@@ -165,15 +169,55 @@ local function text_width(text, size, bold)
     return dimen
 end
 
-local function battery_text()
+local function battery_info()
     local ok, capacity, charging = pcall(function()
         local powerd = Device:getPowerDevice()
         return powerd:getCapacity(), powerd:isCharging()
     end)
     if not ok or capacity == nil then
+        return nil, false
+    end
+    return capacity, charging
+end
+
+local function battery_text()
+    local capacity, charging = battery_info()
+    if capacity == nil then
         return ""
     end
-    return string.format("電池 %d%%%s", capacity, charging and "（充電中）" or "")
+    return string.format("電池 %d%%%s", capacity,
+        charging and "（充電中）" or "")
+end
+
+-- Battery outline icon with charge fill, centred at (cx, cy).
+-- Returns the total width drawn including the percent label.
+local function paint_battery(bb, cx, cy, scale, color)
+    local capacity, charging = battery_info()
+    if capacity == nil then
+        return 0
+    end
+    local w = math.floor(56 * scale)
+    local h = math.floor(28 * scale)
+    local label = string.format("%d%%%s", capacity, charging and "+" or "")
+    local lw = text_width(label, math.floor(15 * scale), false).w
+    local total = w + math.floor(10 * scale) + lw
+    local x = math.floor(cx - total / 2)
+    local y = math.floor(cy - h / 2)
+    -- Outline (4 edges) and terminal cap.
+    bb:paintRect(x, y, w, 2, color)
+    bb:paintRect(x, y + h - 2, w, 2, color)
+    bb:paintRect(x, y, 2, h, color)
+    bb:paintRect(x + w - 2, y, 2, h, color)
+    bb:paintRect(x + w + 2, y + math.floor(h / 4), 4,
+        math.floor(h / 2), color)
+    local fill_w = math.floor((w - 8) * math.max(0,
+        math.min(100, capacity)) / 100)
+    if fill_w > 0 then
+        bb:paintRect(x + 4, y + 4, fill_w, h - 8, color)
+    end
+    draw_text(bb, label, x + w + math.floor(10 * scale),
+        y + math.floor(2 * scale), math.floor(15 * scale), false, color)
+    return total
 end
 
 --------------------------------------------------------------------------
@@ -249,6 +293,27 @@ end
 
 function Frame:_profile()
     return Profiles.get(self.settings:get("profile_id"))
+end
+
+-- Colour palette for the current theme. Every screen paints through
+-- this, so dark/light switching is uniform.
+function Frame:_theme()
+    local palette
+    if self.settings:get("theme") == "light" then
+        palette = {
+            bg = Blitbuffer.COLOR_WHITE, fg = Blitbuffer.COLOR_BLACK,
+            sub = DARK_GRAY, faint = GRAY, line = LIGHT_GRAY,
+            moon_lit = LIGHT_GRAY,
+        }
+    else
+        palette = {
+            bg = Blitbuffer.COLOR_BLACK, fg = Blitbuffer.COLOR_WHITE,
+            sub = LIGHT_GRAY, faint = GRAY, line = DARK_GRAY,
+            moon_lit = Blitbuffer.COLOR_WHITE,
+        }
+    end
+    default_fg = palette.fg
+    return palette
 end
 
 --------------------------------------------------------------------------
@@ -349,6 +414,7 @@ end
 
 function Frame:show_screen(id)
     self.screen_id = id
+    self._cal_day = nil
     self.settings:set("screen", id)
     UIManager:setDirty(self, "full")
 end
@@ -385,15 +451,41 @@ function Frame:onTap(ges)
         return true
     end
     if self.screen_id == "calendar" then
-        -- Left/right edges change month, center returns to this month.
-        if x < L.w * 0.18 then
-            self._cal_offset = (self._cal_offset or 0) - 1
-        elseif x > L.w * 0.82 then
-            self._cal_offset = (self._cal_offset or 0) + 1
-        else
-            self._cal_offset = 0
+        if self._cal_day then
+            self._cal_day = nil
+            UIManager:setDirty(self, "full")
+            return true
         end
-        UIManager:setDirty(self, "ui")
+        local cl = self:_calendar_layout(L)
+        if y < cl.grid_top then
+            -- Title row: left arrow previous month, right arrow next,
+            -- centre back to this month.
+            if x < L.w * 0.22 then
+                self._cal_offset = (self._cal_offset or 0) - 1
+            elseif x > L.w * 0.78 then
+                self._cal_offset = (self._cal_offset or 0) + 1
+            else
+                self._cal_offset = 0
+            end
+            UIManager:setDirty(self, "full")
+            return true
+        end
+        local col = math.floor((x - cl.margin) / cl.col_w)
+        local row_i = math.floor((y - cl.grid_top) / cl.row_h)
+        if col >= 0 and col < 7 and row_i >= 0 and row_i < cl.rows then
+            local day = row_i * 7 + col - (cl.first_wday - 2)
+            if day >= 1 and day <= cl.days_in_month then
+                self._cal_day = { year = cl.year, month = cl.month,
+                    day = day }
+                UIManager:setDirty(self, "full")
+            end
+        end
+        return true
+    end
+    if self.screen_id == "clock" then
+        self.settings:set("clock_analog",
+            not self.settings:get("clock_analog"))
+        UIManager:setDirty(self, "full")
         return true
     end
     if self.screen_id == "home" then
@@ -422,6 +514,16 @@ function Frame:_take_screenshot()
     os.execute('mkdir -p "' .. dir .. '"')
     local path = os.date(dir .. "/astroframe_%Y-%m-%d_%H%M%S.png")
     local ok, err = Screen:shot(path)
+    if not ok then
+        -- On device Screen:shot() returns nil even when it saved the
+        -- file, so success is judged by the file existing.
+        local f = io.open(path, "rb")
+        if f then
+            local size = f:seek("end")
+            f:close()
+            ok = size ~= nil and size > 0
+        end
+    end
     if ok then
         UIManager:show(InfoMessage:new{
             text = "スクリーンショットを保存しました\n" .. path,
@@ -429,7 +531,8 @@ function Frame:_take_screenshot()
         })
     else
         UIManager:show(InfoMessage:new{
-            text = "スクリーンショットに失敗しました\n" .. tostring(err),
+            text = "スクリーンショットに失敗しました\n"
+                .. tostring(err or path),
             timeout = 5,
         })
     end
@@ -670,6 +773,7 @@ local function paint_moon(bb, cx, cy, r, illum, waxing, lit, dark, outline)
 end
 
 function Frame:_paint_home(bb, L)
+    local T = self:_theme()
     local photo_w = math.floor(L.w * 0.62)
     if not self:_paint_photo(bb, 0, 0, photo_w, L.content_h) then
         self:_paint_no_photo(bb, 0, 0, photo_w, L.content_h, L)
@@ -677,19 +781,19 @@ function Frame:_paint_home(bb, L)
     -- Right panel: black, white text.
     local x = photo_w
     local w = L.w - photo_w
-    bb:paintRect(x, 0, w, L.content_h, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(x, 0, w, L.content_h, T.bg)
     local cx = x + w / 2
     local max_w = w - math.floor(48 * L.scale)
     local t = os.date("*t")
     local y = math.floor(64 * L.scale)
     local d = draw_text_fit(bb, Logic.format_time(t), cx, y, max_w,
-        math.floor(72 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(72 * L.scale), true, T.fg)
     y = y + d.h + math.floor(10 * L.scale)
     d = draw_text_fit(bb, Logic.format_date_ja(t), cx, y, max_w,
-        math.floor(22 * L.scale), false, LIGHT_GRAY)
+        math.floor(22 * L.scale), false, T.sub)
     y = y + d.h + math.floor(28 * L.scale)
     bb:paintRect(x + math.floor(36 * L.scale), y,
-        w - math.floor(72 * L.scale), 2, GRAY)
+        w - math.floor(72 * L.scale), 2, T.faint)
     y = y + math.floor(30 * L.scale)
 
     -- Moon
@@ -697,28 +801,28 @@ function Frame:_paint_home(bb, L)
     local phase = Astronomy.moon_phase(jd)
     local r = math.floor(44 * L.scale)
     paint_moon(bb, cx, y + r, r, phase.illumination, phase.is_waxing,
-        Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, GRAY)
+        T.moon_lit, Blitbuffer.COLOR_BLACK, GRAY)
     y = y + r * 2 + math.floor(16 * L.scale)
     d = draw_text_fit(bb, string.format("月齢 %.1f  %s",
         phase.age_days, phase.phase_name_ja), cx, y, max_w,
-        math.floor(22 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(22 * L.scale), true, T.fg)
     y = y + d.h + math.floor(8 * L.scale)
     local data = self:_astro_data()
     d = draw_text_fit(bb, string.format("月の出 %s  月の入 %s",
         jd_time(data.moon.moonrise), jd_time(data.moon.moonset)),
-        cx, y, max_w, math.floor(17 * L.scale), false, LIGHT_GRAY)
+        cx, y, max_w, math.floor(17 * L.scale), false, T.sub)
     y = y + d.h + math.floor(24 * L.scale)
     bb:paintRect(x + math.floor(36 * L.scale), y,
-        w - math.floor(72 * L.scale), 2, GRAY)
+        w - math.floor(72 * L.scale), 2, T.faint)
     y = y + math.floor(26 * L.scale)
     d = draw_text_fit(bb, string.format("日の出 %s  日の入 %s",
         jd_time(data.sun.sunrise), jd_time(data.sun.sunset)),
-        cx, y, max_w, math.floor(19 * L.scale), false, Blitbuffer.COLOR_WHITE)
+        cx, y, max_w, math.floor(19 * L.scale), false, T.fg)
     y = y + d.h + math.floor(8 * L.scale)
     d = draw_text_fit(bb, string.format("天文薄明 %s - %s",
         jd_time(data.sun.astronomical_dawn),
         jd_time(data.sun.astronomical_dusk)),
-        cx, y, max_w, math.floor(16 * L.scale), false, LIGHT_GRAY)
+        cx, y, max_w, math.floor(16 * L.scale), false, T.sub)
     local weather = self:_weather_data()
     if weather and weather.forecast and weather.forecast.days[1] then
         local day = weather.forecast.days[1]
@@ -735,7 +839,7 @@ function Frame:_paint_home(bb, L)
         end
         y = y + d.h + math.floor(18 * L.scale)
         draw_text_fit(bb, text, cx, y, max_w,
-            math.floor(18 * L.scale), true, Blitbuffer.COLOR_WHITE)
+            math.floor(18 * L.scale), true, T.fg)
         if weather.warnings and #weather.warnings > 0 then
             local names = {}
             for _, warning in ipairs(weather.warnings) do
@@ -743,21 +847,13 @@ function Frame:_paint_home(bb, L)
             end
             y = y + math.floor(40 * L.scale)
             draw_text_fit(bb, table.concat(names, "・"), cx, y, max_w,
-                math.floor(16 * L.scale), true, Blitbuffer.COLOR_WHITE)
+                math.floor(16 * L.scale), true, T.fg)
         end
     end
 
-    -- Footer of the panel: profile, photo count, battery.
-    local fy = L.content_h - math.floor(96 * L.scale)
-    draw_text_fit(bb, string.format("%s  写真%d枚%s",
-        self:_profile().label, self.playlist:count(),
-        self.settings:get("photo_paused") and "（停止中）" or ""),
-        cx, fy, max_w, math.floor(16 * L.scale), false, LIGHT_GRAY)
-    local battery = battery_text()
-    if battery ~= "" then
-        draw_text_fit(bb, battery, cx, fy + math.floor(36 * L.scale),
-            max_w, math.floor(15 * L.scale), false, GRAY)
-    end
+    -- Footer of the panel: battery icon only.
+    paint_battery(bb, cx, L.content_h - math.floor(52 * L.scale),
+        L.scale, T.sub)
 end
 
 function Frame:_paint_photo_screen(bb, L)
@@ -776,35 +872,30 @@ function Frame:_paint_photo_screen(bb, L)
 end
 
 function Frame:_paint_calendar(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
-    local now = os.date("*t")
-    local offset = self._cal_offset or 0
-    local year = now.year + math.floor((now.month - 1 + offset) / 12)
-    local month = (now.month - 1 + offset) % 12 + 1
-    local margin = math.floor(70 * L.scale)
-    local y = math.floor(36 * L.scale)
-    draw_text(bb, "◀", margin, y, math.floor(26 * L.scale), true, GRAY)
-    draw_text(bb, "▶", L.w - margin - math.floor(40 * L.scale), y,
-        math.floor(26 * L.scale), true, GRAY)
-    local d = draw_text_fit(bb, string.format("%d年%d月", year, month),
-        L.w / 2, y, L.w - margin * 2, math.floor(36 * L.scale), true)
-    y = y + d.h + math.floor(30 * L.scale)
-
-    local col_w = (L.w - margin * 2) / 7
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local cl = self:_calendar_layout(L)
+    local now, offset, year, month = cl.now, cl.offset, cl.year, cl.month
+    local margin = cl.margin
+    draw_text(bb, "◀", margin, cl.title_y, math.floor(26 * L.scale),
+        true, T.sub)
+    draw_text(bb, "▶", L.w - margin - math.floor(40 * L.scale),
+        cl.title_y, math.floor(26 * L.scale), true, T.sub)
+    draw_text_fit(bb, string.format("%d年%d月", year, month),
+        L.w / 2, cl.title_y, L.w - margin * 2,
+        math.floor(36 * L.scale), true, T.fg)
+    local col_w = cl.col_w
     for i = 1, 7 do
-        local color = i == 1 and GRAY or Blitbuffer.COLOR_BLACK
+        local color = i == 1 and T.sub or T.fg
         draw_text_fit(bb, Logic.WEEKDAYS_JA[i],
-            margin + col_w * (i - 0.5), y, col_w - 8,
+            margin + col_w * (i - 0.5), cl.weekday_y, col_w - 8,
             math.floor(20 * L.scale), true, color)
     end
-    y = y + math.floor(52 * L.scale)
-    bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
-    y = y + math.floor(18 * L.scale)
-
-    local first_wday = os.date("*t", os.time{
-        year = year, month = month, day = 1, hour = 12 }).wday
-    local days_in_month = os.date("*t", os.time{
-        year = year, month = month + 1, day = 0, hour = 12 }).day
+    bb:paintRect(margin, cl.grid_top - math.floor(18 * L.scale),
+        L.w - margin * 2, 2, T.fg)
+    local y = cl.grid_top
+    local first_wday = cl.first_wday
+    local days_in_month = cl.days_in_month
     local holidays = Logic.holidays_in_month(year, month)
     local rows = math.ceil((first_wday - 1 + days_in_month) / 7)
     local row_h = (L.content_h - y - math.floor(30 * L.scale)) / rows
@@ -821,14 +912,14 @@ function Frame:_paint_calendar(bb, L)
                 local half = math.floor(math.sqrt(
                     math.max(0, r * r - dy * dy)))
                 bb:paintRect(cx - half, cy + math.floor(30 * L.scale) + dy,
-                    half * 2, 1, Blitbuffer.COLOR_BLACK)
+                    half * 2, 1, T.fg)
             end
         end
-        local color = Blitbuffer.COLOR_BLACK
+        local color = T.fg
         if is_today then
-            color = Blitbuffer.COLOR_WHITE
+            color = T.bg
         elseif col == 0 or holidays[day] then
-            color = GRAY
+            color = T.sub
         end
         draw_text_fit(bb, tostring(day), cx, cy, col_w - 8,
             math.floor(30 * L.scale), is_today or holidays[day] ~= nil,
@@ -836,17 +927,30 @@ function Frame:_paint_calendar(bb, L)
         if holidays[day] then
             draw_text_fit(bb, holidays[day], cx,
                 cy + math.floor(58 * L.scale), col_w - 6,
-                math.floor(14 * L.scale), false, GRAY)
+                math.floor(14 * L.scale), false, T.sub)
         end
         -- Moon phase marker on the quarter days.
         local jd = Astronomy.jd_from_unix(os.time{
             year = year, month = month, day = day, hour = 12 })
         local age = Astronomy.moon_phase(jd).age_days
+        -- Marker only on the day nearest the quarter, not two days.
+        local function nearest(target)
+            local d = math.abs(age - target)
+            d = math.min(d, math.abs(age - target - 29.53),
+                math.abs(age - target + 29.53))
+            local prev = math.abs(age - 1 - target)
+            prev = math.min(prev, math.abs(age - 1 - target - 29.53),
+                math.abs(age - 1 - target + 29.53))
+            local nxt = math.abs(age + 1 - target)
+            nxt = math.min(nxt, math.abs(age + 1 - target - 29.53),
+                math.abs(age + 1 - target + 29.53))
+            return d < 0.75 and d <= prev and d < nxt
+        end
         local marker
-        if age < 0.75 or age > 28.78 then marker = "新月"
-        elseif math.abs(age - 7.38) < 0.75 then marker = "上弦"
-        elseif math.abs(age - 14.77) < 0.75 then marker = "満月"
-        elseif math.abs(age - 22.15) < 0.75 then marker = "下弦" end
+        if nearest(0) then marker = "新月"
+        elseif nearest(7.38) then marker = "上弦"
+        elseif nearest(14.77) then marker = "満月"
+        elseif nearest(22.15) then marker = "下弦" end
         if marker then
             local phase = Astronomy.moon_phase(jd)
             paint_moon(bb, math.floor(cx - 34 * L.scale),
@@ -855,32 +959,309 @@ function Frame:_paint_calendar(bb, L)
                 LIGHT_GRAY, Blitbuffer.COLOR_BLACK, GRAY)
             draw_text(bb, marker, cx - math.floor(12 * L.scale),
                 cy + math.floor(76 * L.scale), math.floor(14 * L.scale),
-                false, GRAY)
+                false, T.sub)
         end
     end
 end
 
+-- Calendar grid geometry shared by painting and tap handling.
+function Frame:_calendar_layout(L)
+    local now = os.date("*t")
+    local offset = self._cal_offset or 0
+    local year = now.year + math.floor((now.month - 1 + offset) / 12)
+    local month = (now.month - 1 + offset) % 12 + 1
+    local margin = math.floor(70 * L.scale)
+    local title_y = math.floor(36 * L.scale)
+    local weekday_y = title_y + math.floor(96 * L.scale)
+    local grid_top = weekday_y + math.floor(70 * L.scale)
+    local first_wday = os.date("*t", os.time{
+        year = year, month = month, day = 1, hour = 12 }).wday
+    local days_in_month = os.date("*t", os.time{
+        year = year, month = month + 1, day = 0, hour = 12 }).day
+    local rows = math.ceil((first_wday - 1 + days_in_month) / 7)
+    return {
+        now = now, offset = offset, year = year, month = month,
+        margin = margin, title_y = title_y, weekday_y = weekday_y,
+        grid_top = grid_top,
+        col_w = (L.w - margin * 2) / 7,
+        row_h = (L.content_h - grid_top - math.floor(30 * L.scale)) / rows,
+        rows = rows, first_wday = first_wday,
+        days_in_month = days_in_month,
+    }
+end
+
+-- Best observing window for the night of the given date: scan in
+-- 10-minute steps from 17:00 to 08:00 next morning, scoring darkness
+-- (sun altitude) against moonlight (moon altitude x illumination).
+-- Weather is not included.
+function Frame:_best_window(profile, year, month, day)
+    local start_ts = os.time{ year = year, month = month, day = day,
+        hour = 17, min = 0, sec = 0 }
+    local sun_fn = Astronomy.sun_altitude_fn(profile.lat, profile.lon)
+    local moon_fn = Astronomy.moon_altitude_fn(profile.lat, profile.lon)
+    local steps = {}
+    for i = 0, 90 do
+        local ts = start_ts + i * 600
+        local jd = Astronomy.jd_from_unix(ts)
+        local sun_alt = sun_fn(jd)
+        local moon_alt = moon_fn(jd)
+        local illum = Astronomy.moon_phase(jd).illumination
+        local dark
+        if sun_alt < -18 then dark = 3
+        elseif sun_alt < -15 then dark = 2.5
+        elseif sun_alt < -12 then dark = 2
+        elseif sun_alt < -9 then dark = 1.2
+        elseif sun_alt < -6 then dark = 0.5
+        else dark = 0 end
+        local moonlight = 0
+        if moon_alt > 0 then
+            moonlight = illum * (0.4 + 0.6 * moon_alt / 90) * 2.2
+        end
+        steps[#steps + 1] = {
+            ts = ts, score = dark - moonlight,
+            sun_alt = sun_alt, moon_alt = moon_alt, illum = illum,
+        }
+    end
+    local best_i, best_score = 1, -99
+    for i, st in ipairs(steps) do
+        if st.score > best_score then
+            best_i, best_score = i, st.score
+        end
+    end
+    local lo, hi = best_i, best_i
+    while lo > 1 and steps[lo - 1].score >= best_score - 0.6 do
+        lo = lo - 1
+    end
+    while hi < #steps and steps[hi + 1].score >= best_score - 0.6 do
+        hi = hi + 1
+    end
+    local hourly = {}
+    for h = 0, 15 do
+        hourly[#hourly + 1] = steps[h * 6 + 1]
+    end
+    return {
+        start_ts = steps[lo].ts,
+        end_ts = steps[hi].ts + 600,
+        best_ts = steps[best_i].ts,
+        score = best_score,
+        illum = steps[best_i].illum,
+        moon_alt = steps[best_i].moon_alt,
+        hourly = hourly,
+    }
+end
+
+function Frame:_paint_calendar_day(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local profile = self:_profile()
+    local sel = self._cal_day
+    local margin = math.floor(64 * L.scale)
+    local noon = os.time{ year = sel.year, month = sel.month,
+        day = sel.day, hour = 12 }
+    local t = os.date("*t", noon)
+    draw_text(bb, "◀ カレンダー", margin, math.floor(36 * L.scale),
+        math.floor(18 * L.scale), false, T.sub)
+    draw_text_fit(bb, string.format("%d年%d月%d日（%s）  %s",
+        sel.year, sel.month, sel.day, Logic.WEEKDAYS_JA[t.wday],
+        profile.label), L.w / 2, math.floor(30 * L.scale),
+        L.w - margin * 2, math.floor(34 * L.scale), true, T.fg)
+    local y = math.floor(120 * L.scale)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
+    y = y + math.floor(30 * L.scale)
+
+    local midnight = os.time{ year = sel.year, month = sel.month,
+        day = sel.day, hour = 0, min = 0, sec = 0 }
+    local day_jd = Astronomy.jd_from_unix(midnight)
+    local sun = Astronomy.sun_events(profile.lat, profile.lon, day_jd)
+    local moon = Astronomy.moon_events(profile.lat, profile.lon, day_jd)
+    local phase = Astronomy.moon_phase(Astronomy.jd_from_unix(noon))
+    local best = self:_best_window(profile, sel.year, sel.month, sel.day)
+
+    -- Left column: the moon.
+    local lx = margin
+    local lw = math.floor(L.w * 0.34)
+    local r = math.floor(64 * L.scale)
+    paint_moon(bb, lx + lw / 2, y + r, r, phase.illumination,
+        phase.is_waxing, T.moon_lit, Blitbuffer.COLOR_BLACK, GRAY)
+    local ly = y + r * 2 + math.floor(22 * L.scale)
+    local d = draw_text_fit(bb, string.format("月齢 %.1f日  %s",
+        phase.age_days, phase.phase_name_ja), lx + lw / 2, ly, lw,
+        math.floor(24 * L.scale), true, T.fg)
+    ly = ly + d.h + math.floor(12 * L.scale)
+    d = draw_text_fit(bb, string.format("輝面比 %.0f%%",
+        phase.illumination * 100), lx + lw / 2, ly, lw,
+        math.floor(20 * L.scale), false, T.sub)
+    ly = ly + d.h + math.floor(28 * L.scale)
+    local function row(x, ry, w, label, value)
+        draw_text(bb, label, x, ry, math.floor(19 * L.scale), false, T.sub)
+        local vw = text_width(value, math.floor(20 * L.scale), true)
+        draw_text(bb, value, x + w - vw.w, ry - math.floor(2 * L.scale),
+            math.floor(20 * L.scale), true, T.fg)
+        return ry + math.floor(48 * L.scale)
+    end
+    ly = row(lx, ly, lw, "月の出", jd_time(moon.moonrise))
+    ly = row(lx, ly, lw, "月の入", jd_time(moon.moonset))
+    ly = row(lx, ly, lw, "南中", string.format("%s（高度%.0f°）",
+        jd_time(moon.transit and moon.transit.jd),
+        moon.transit and moon.transit.altitude or 0))
+
+    -- Right column: best window first, then sun and planets.
+    local rx = margin + lw + math.floor(70 * L.scale)
+    local rw = L.w - margin - rx
+    local ry = y
+    d = draw_text_fit(bb, "おすすめ観望時間", rx + rw / 2, ry, rw,
+        math.floor(22 * L.scale), false, T.sub)
+    ry = ry + d.h + math.floor(10 * L.scale)
+    d = draw_text_fit(bb, string.format("%s - %s",
+        os.date("%H:%M", best.start_ts), os.date("%H:%M", best.end_ts)),
+        rx + rw / 2, ry, rw, math.floor(54 * L.scale), true, T.fg)
+    ry = ry + d.h + math.floor(12 * L.scale)
+    local reason
+    if best.score < 1 then
+        reason = "この夜は条件が厳しい（月明かり・薄明）"
+    elseif best.moon_alt < 0 and best.illum > 0.3 then
+        reason = "天文薄明の終了後で、月も沈んでいる時間帯"
+    elseif best.illum < 0.15 then
+        reason = "新月に近く、月明かりが少ない夜"
+    elseif best.moon_alt > 0 and best.illum > 0.5 then
+        reason = "月明かりがあるため、明るい天体向き"
+    else
+        reason = "天文薄明の終了後、最も暗い時間帯"
+    end
+    d = draw_text_fit(bb, reason, rx + rw / 2, ry, rw,
+        math.floor(18 * L.scale), false, T.sub)
+    ry = ry + d.h + math.floor(26 * L.scale)
+    -- Hourly condition strip, 17:00 to 08:00.
+    local cell_w = rw / #best.hourly
+    for i, h in ipairs(best.hourly) do
+        local shade
+        if h.score >= 2.4 then shade = T.fg
+        elseif h.score >= 1.6 then shade = T.sub
+        elseif h.score >= 0.8 then shade = T.faint
+        elseif h.score >= 0 then shade = T.line
+        else shade = T.bg end
+        local cx0 = rx + cell_w * (i - 1)
+        bb:paintRect(math.floor(cx0), ry, math.ceil(cell_w) - 2,
+            math.floor(34 * L.scale), shade)
+        if shade == T.bg then
+            bb:paintRect(math.floor(cx0), ry, math.ceil(cell_w) - 2, 2,
+                T.line)
+        end
+        if i % 3 == 1 then
+            draw_text_fit(bb, os.date("%H", h.ts), cx0 + cell_w / 2,
+                ry + math.floor(42 * L.scale), cell_w + 20,
+                math.floor(14 * L.scale), false, T.faint)
+        end
+    end
+    ry = ry + math.floor(84 * L.scale)
+    ry = row(rx, ry, rw, "日の入 / 日の出", string.format("%s / %s",
+        jd_time(sun.sunset), jd_time(sun.sunrise)))
+    ry = row(rx, ry, rw, "天文薄明 終了 / 開始", string.format("%s / %s",
+        jd_time(sun.astronomical_dusk), jd_time(sun.astronomical_dawn)))
+    ry = row(rx, ry, rw, "市民薄明 終了 / 開始", string.format("%s / %s",
+        jd_time(sun.civil_dusk), jd_time(sun.civil_dawn)))
+    -- Planets up at the best time.
+    local jd_best = Astronomy.jd_from_unix(best.best_ts)
+    local names = {
+        mercury = "水星", venus = "金星", mars = "火星",
+        jupiter = "木星", saturn = "土星", uranus = "天王星",
+        neptune = "海王星",
+    }
+    local visible = {}
+    for _, key in ipairs(Astronomy.planet_keys()) do
+        local pos = Astronomy.planet_position(key, jd_best)
+        local h = Astronomy.equatorial_to_horizontal(
+            pos.ra, pos.dec, jd_best, profile.lat, profile.lon)
+        if h.altitude > 5 then
+            visible[#visible + 1] = string.format("%s（高度%.0f°%s）",
+                names[key], h.altitude,
+                Astronomy.azimuth_name_ja(h.azimuth))
+        end
+    end
+    ry = ry + math.floor(8 * L.scale)
+    d = draw_text_fit(bb, string.format("%sに見える惑星：%s",
+        os.date("%H:%M", best.best_ts),
+        #visible > 0 and table.concat(visible, "、") or "なし"),
+        rx + rw / 2, ry, rw, math.floor(18 * L.scale), false, T.sub)
+    draw_text_fit(bb, "タップでカレンダーへ戻る（天気は含まない）",
+        L.w / 2, L.content_h - math.floor(52 * L.scale),
+        L.w - margin * 2, math.floor(14 * L.scale), false, T.faint)
+end
+
 function Frame:_paint_clock(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_BLACK)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local t = os.date("*t")
     local cx = L.w / 2
     local max_w = L.w - math.floor(120 * L.scale)
-    local y = math.floor(L.content_h * 0.24)
-    local d = draw_text_fit(bb, Logic.format_time(t), cx, y, max_w,
-        math.floor(170 * L.scale), true, Blitbuffer.COLOR_WHITE)
-    y = y + d.h + math.floor(24 * L.scale)
-    d = draw_text_fit(bb, Logic.format_date_ja(t), cx, y, max_w,
-        math.floor(34 * L.scale), false, LIGHT_GRAY)
-    y = y + d.h + math.floor(20 * L.scale)
     local jd = Astronomy.jd_from_unix(os.time())
     local phase = Astronomy.moon_phase(jd)
-    draw_text_fit(bb, string.format("%s  月齢 %.1f  %s",
-        self:_profile().label, phase.age_days, phase.phase_name_ja),
-        cx, y, max_w, math.floor(24 * L.scale), false, GRAY)
+    local footer = string.format("%s  月齢 %.1f  %s",
+        self:_profile().label, phase.age_days, phase.phase_name_ja)
+    if self.settings:get("clock_analog") then
+        local cy = math.floor(L.content_h * 0.44)
+        local r = math.floor(math.min(L.content_h * 0.36, L.w * 0.30))
+        local function hand(angle_deg, len, width, color)
+            local a = math.rad(angle_deg - 90)
+            local steps = math.max(1, math.floor(len))
+            for i = 0, steps do
+                local f = i / steps
+                bb:paintRect(
+                    math.floor(cx + len * f * math.cos(a) - width / 2),
+                    math.floor(cy + len * f * math.sin(a) - width / 2),
+                    width, width, color)
+            end
+        end
+        for i = 0, 359 do
+            local a = math.rad(i)
+            bb:paintRect(cx + math.floor(r * math.cos(a)),
+                cy + math.floor(r * math.sin(a)), 3, 3, T.faint)
+        end
+        for hour = 1, 12 do
+            local a = math.rad(hour * 30 - 90)
+            local label = tostring(hour)
+            local dimen = text_width(label, math.floor(24 * L.scale), true)
+            draw_text(bb, label,
+                cx + math.floor((r - 52 * L.scale) * math.cos(a)
+                    - dimen.w / 2),
+                cy + math.floor((r - 52 * L.scale) * math.sin(a)
+                    - 20 * L.scale),
+                math.floor(24 * L.scale), true, T.fg)
+            hand(hour * 30, r - math.floor(8 * L.scale), 3, T.faint)
+        end
+        local hour_angle = (t.hour % 12 + t.min / 60) * 30
+        local min_angle = (t.min + t.sec / 60) * 6
+        hand(hour_angle, r * 0.52, math.max(4, math.floor(10 * L.scale)),
+            T.fg)
+        hand(min_angle, r * 0.78, math.max(3, math.floor(7 * L.scale)),
+            T.fg)
+        local dot = math.floor(12 * L.scale)
+        bb:paintRect(cx - dot / 2, cy - dot / 2, dot, dot, T.fg)
+        local y = cy + r + math.floor(36 * L.scale)
+        local d = draw_text_fit(bb, Logic.format_date_ja(t), cx, y, max_w,
+            math.floor(30 * L.scale), false, T.sub)
+        y = y + d.h + math.floor(14 * L.scale)
+        draw_text_fit(bb, footer, cx, y, max_w,
+            math.floor(22 * L.scale), false, T.faint)
+    else
+        local y = math.floor(L.content_h * 0.24)
+        local d = draw_text_fit(bb, Logic.format_time(t), cx, y, max_w,
+            math.floor(170 * L.scale), true, T.fg)
+        y = y + d.h + math.floor(24 * L.scale)
+        d = draw_text_fit(bb, Logic.format_date_ja(t), cx, y, max_w,
+            math.floor(34 * L.scale), false, T.sub)
+        y = y + d.h + math.floor(20 * L.scale)
+        draw_text_fit(bb, footer, cx, y, max_w,
+            math.floor(24 * L.scale), false, T.faint)
+    end
+    draw_text_fit(bb, "タップでアナログ／デジタル切替", cx,
+        L.content_h - math.floor(52 * L.scale), max_w,
+        math.floor(14 * L.scale), false, T.faint)
 end
 
 function Frame:_paint_astro(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local profile = self:_profile()
     local data = self:_astro_data()
     local now = os.time()
@@ -895,11 +1276,11 @@ function Frame:_paint_astro(bb, L)
     local d = draw_text_fit(bb, "天文情報  " .. profile.label,
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
     y = y + d.h + math.floor(18 * L.scale)
-    bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
     y = y + math.floor(26 * L.scale)
 
     local function row(x, ry, label, value)
-        draw_text(bb, label, x, ry, math.floor(19 * L.scale), false, GRAY)
+        draw_text(bb, label, x, ry, math.floor(19 * L.scale), false, T.sub)
         local vw = text_width(value, math.floor(21 * L.scale), true)
         draw_text(bb, value, x + col_w - vw.w - math.floor(24 * L.scale),
             ry - math.floor(2 * L.scale), math.floor(21 * L.scale), true)
@@ -910,14 +1291,14 @@ function Frame:_paint_astro(bb, L)
     local ly = y
     local r = math.floor(40 * L.scale)
     paint_moon(bb, margin + r, ly + r, r, phase.illumination, phase.is_waxing,
-        LIGHT_GRAY, Blitbuffer.COLOR_BLACK, GRAY)
+        T.moon_lit, Blitbuffer.COLOR_BLACK, GRAY)
     draw_text(bb, string.format("月齢 %.1f日", phase.age_days),
         margin + r * 2 + math.floor(28 * L.scale), ly + math.floor(6 * L.scale),
         math.floor(26 * L.scale), true)
     draw_text(bb, string.format("%s  輝面比 %.0f%%",
         phase.phase_name_ja, phase.illumination * 100),
         margin + r * 2 + math.floor(28 * L.scale), ly + math.floor(52 * L.scale),
-        math.floor(19 * L.scale), false, GRAY)
+        math.floor(19 * L.scale), false, T.sub)
     ly = ly + r * 2 + math.floor(28 * L.scale)
     ly = row(margin, ly, "月の出", jd_time(data.moon.moonrise))
     ly = row(margin, ly, "月の入", jd_time(data.moon.moonset))
@@ -944,7 +1325,7 @@ function Frame:_paint_astro(bb, L)
         local h = Astronomy.equatorial_to_horizontal(
             pos.ra, pos.dec, jd, profile.lat, profile.lon)
         local up = h.altitude > 0
-        local color = up and Blitbuffer.COLOR_BLACK or GRAY
+        local color = up and T.fg or T.sub
         draw_text(bb, pos.name_ja, rx, ry, math.floor(21 * L.scale), up, color)
         local value = string.format("%.1f等  高度%.0f° %s",
             pos.magnitude, h.altitude, Astronomy.azimuth_name_ja(h.azimuth))
@@ -955,7 +1336,7 @@ function Frame:_paint_astro(bb, L)
     end
     ry = ry + math.floor(10 * L.scale)
     draw_text(bb, "高度が負の惑星は地平線下", rx, ry,
-        math.floor(16 * L.scale), false, GRAY)
+        math.floor(16 * L.scale), false, T.sub)
 end
 
 -- Simple vector weather icon drawn from the JMA weather code:
@@ -1027,14 +1408,15 @@ local function paint_weather_icon(bb, cx, cy, r, code, fg, bg)
 end
 
 function Frame:_paint_weather(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local profile = self:_profile()
     local margin = math.floor(56 * L.scale)
     local y = math.floor(40 * L.scale)
     local d = draw_text_fit(bb, "天気  " .. profile.label .. "（" .. profile.area_label .. "）",
         L.w / 2, y, L.w - margin * 2, math.floor(30 * L.scale), true)
     y = y + d.h + math.floor(18 * L.scale)
-    bb:paintRect(margin, y, L.w - margin * 2, 2, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
     y = y + math.floor(28 * L.scale)
 
     local weather = self:_weather_data()
@@ -1044,7 +1426,7 @@ function Frame:_paint_weather(bb, L)
             math.floor(24 * L.scale), true)
         draw_text_fit(bb, "Wi-Fi接続を確認してください。取得でき次第表示します。",
             L.w / 2, y + math.floor(130 * L.scale), L.w - margin * 2,
-            math.floor(19 * L.scale), false, GRAY)
+            math.floor(19 * L.scale), false, T.sub)
         return
     end
 
@@ -1054,11 +1436,11 @@ function Frame:_paint_weather(bb, L)
             names[#names + 1] = warning.name
         end
         bb:paintRect(margin, y, L.w - margin * 2, math.floor(52 * L.scale),
-            Blitbuffer.COLOR_BLACK)
+            T.fg)
         draw_text_fit(bb, profile.municipality .. "："
             .. table.concat(names, "・"), L.w / 2,
             y + math.floor(10 * L.scale), L.w - margin * 2 - 24,
-            math.floor(21 * L.scale), true, Blitbuffer.COLOR_WHITE)
+            math.floor(21 * L.scale), true, T.bg)
         y = y + math.floor(72 * L.scale)
     end
 
@@ -1069,7 +1451,7 @@ function Frame:_paint_weather(bb, L)
         draw_text(bb, label, margin, y, math.floor(24 * L.scale), true)
         paint_weather_icon(bb, margin + math.floor(120 * L.scale),
             y + math.floor(22 * L.scale), math.floor(30 * L.scale),
-            day.code, Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE)
+            day.code, T.fg, T.bg)
         local text = day.weather or Weather.code_label(day.code)
         draw_text_fit(bb, text, L.w / 2 + math.floor(80 * L.scale), y,
             L.w - margin * 2 - math.floor(160 * L.scale),
@@ -1092,12 +1474,12 @@ function Frame:_paint_weather(bb, L)
             parts[#parts + 1] = day.wind
         end
         draw_text_fit(bb, table.concat(parts, "　"), L.w / 2, y,
-            L.w - margin * 2, math.floor(18 * L.scale), false, GRAY)
+            L.w - margin * 2, math.floor(18 * L.scale), false, T.sub)
         y = y + math.floor(58 * L.scale)
     end
 
     y = y + math.floor(6 * L.scale)
-    bb:paintRect(margin, y, L.w - margin * 2, 2, GRAY)
+    bb:paintRect(margin, y, L.w - margin * 2, 2, T.sub)
     y = y + math.floor(22 * L.scale)
     draw_text(bb, "週間予報（" .. profile.weekly_label .. "）", margin, y,
         math.floor(20 * L.scale), true)
@@ -1114,23 +1496,23 @@ function Frame:_paint_weather(bb, L)
             local wday = os.date("*t", os.time{
                 year = yy, month = tonumber(m), day = tonumber(dd),
                 hour = 12 }).wday
-            draw_text_fit(bb, Logic.WEEKDAYS_JA[wday] .. "曜", cx,
+            draw_text_fit(bb, Logic.WEEKDAYS_JA[wday], cx,
                 y + math.floor(34 * L.scale), col_w - 8,
-                math.floor(15 * L.scale), false, GRAY)
+                math.floor(15 * L.scale), false, T.sub)
             paint_weather_icon(bb, cx, y + math.floor(96 * L.scale),
                 math.floor(26 * L.scale), day.code,
-                Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE)
+                T.fg, T.bg)
             draw_text_fit(bb, Weather.code_label(day.code), cx,
                 y + math.floor(132 * L.scale), col_w - 8,
                 math.floor(15 * L.scale))
             draw_text_fit(bb, day.pop and (day.pop .. "%") or "-",
                 cx, y + math.floor(164 * L.scale), col_w - 8,
-                math.floor(16 * L.scale), false, GRAY)
+                math.floor(16 * L.scale), false, T.sub)
             draw_text_fit(bb, string.format("%s/%s℃",
                 day.temp_min and tostring(day.temp_min) or "-",
                 day.temp_max and tostring(day.temp_max) or "-"),
                 cx, y + math.floor(196 * L.scale), col_w - 8,
-                math.floor(16 * L.scale), false, GRAY)
+                math.floor(16 * L.scale), false, T.sub)
         end
         y = y + math.floor(240 * L.scale)
     end
@@ -1143,7 +1525,7 @@ function Frame:_paint_weather(bb, L)
             os.date("%H:%M", fetched), weather.stale and "（前回値）" or "")
     end
     draw_text_fit(bb, note, L.w / 2, L.content_h - math.floor(44 * L.scale),
-        L.w - margin * 2, math.floor(15 * L.scale), false, GRAY)
+        L.w - margin * 2, math.floor(15 * L.scale), false, T.sub)
 end
 
 -- Star chart (Phase 4): zenith at center, horizon at the rim,
@@ -1171,7 +1553,8 @@ function Frame:_star_layout(L)
 end
 
 function Frame:_paint_star(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_BLACK)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local profile = self:_profile()
     local jd = Astronomy.jd_from_unix(os.time())
     local sl = self:_star_layout(L)
@@ -1204,19 +1587,19 @@ function Frame:_paint_star(bb, L)
         end
     end
 
-    circle(radius, GRAY)
-    circle(math.floor(radius * 2 / 3), DARK_GRAY)
-    circle(math.floor(radius / 3), DARK_GRAY)
+    circle(radius, T.faint)
+    circle(math.floor(radius * 2 / 3), T.line)
+    circle(math.floor(radius / 3), T.line)
     draw_text_centered(bb, "北", cx, cy - radius - math.floor(52 * L.scale),
-        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(20 * L.scale), true, T.fg)
     draw_text_centered(bb, "南", cx, cy + radius + math.floor(14 * L.scale),
-        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(20 * L.scale), true, T.fg)
     draw_text(bb, "東", cx - radius - math.floor(40 * L.scale),
         cy - math.floor(17 * L.scale),
-        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(20 * L.scale), true, T.fg)
     draw_text(bb, "西", cx + radius + math.floor(12 * L.scale),
         cy - math.floor(17 * L.scale),
-        math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(20 * L.scale), true, T.fg)
 
     local projected = {}
     for i, star in ipairs(StarData.stars) do
@@ -1230,7 +1613,7 @@ function Frame:_paint_star(bb, L)
         local a, b = projected[seg[2]], projected[seg[3]]
         if a and b then
             if show_lines then
-                line(a.x, a.y, b.x, b.y, GRAY)
+                line(a.x, a.y, b.x, b.y, T.faint)
             end
             local c = centroids[seg[1]]
             if not c then
@@ -1248,7 +1631,7 @@ function Frame:_paint_star(bb, L)
             or p.mag < 2 and 5 or p.mag < 3 and 4 or 3
         size = math.max(2, math.floor(size * L.scale))
         bb:paintRect(math.floor(p.x - size / 2),
-            math.floor(p.y - size / 2), size, size, Blitbuffer.COLOR_WHITE)
+            math.floor(p.y - size / 2), size, size, T.fg)
     end
     for abbr, c in pairs(centroids) do
         if show_labels and c.n >= 4 and c.alt / c.n > 15 then
@@ -1256,7 +1639,7 @@ function Frame:_paint_star(bb, L)
             if name then
                 draw_text_fit(bb, name, c.x / c.n, c.y / c.n,
                     math.floor(150 * L.scale), math.floor(15 * L.scale),
-                    false, LIGHT_GRAY)
+                    false, T.sub)
             end
         end
     end
@@ -1264,7 +1647,7 @@ function Frame:_paint_star(bb, L)
         local p = projected[bright[1]]
         if show_labels and p and p.alt > 10 and bright[3] < 1.5 then
             draw_text(bb, bright[2], p.x + 8, p.y - 8,
-                math.floor(14 * L.scale), false, Blitbuffer.COLOR_WHITE)
+                math.floor(14 * L.scale), false, T.fg)
         end
     end
     -- Moon and planets
@@ -1274,10 +1657,10 @@ function Frame:_paint_star(bb, L)
         local phase = Astronomy.moon_phase(jd)
         paint_moon(bb, math.floor(mx), math.floor(my),
             math.floor(16 * L.scale), phase.illumination, phase.is_waxing,
-            Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, GRAY)
+            T.moon_lit, Blitbuffer.COLOR_BLACK, GRAY)
         if show_labels then
             draw_text(bb, "月", mx + 20, my - 8, math.floor(15 * L.scale),
-                true, Blitbuffer.COLOR_WHITE)
+                true, T.fg)
         end
     end
     local planet_names = {
@@ -1290,47 +1673,47 @@ function Frame:_paint_star(bb, L)
         local px, py = project(pos.ra, pos.dec)
         if px then
             bb:paintRect(math.floor(px) - 4, math.floor(py) - 4, 9, 9,
-                Blitbuffer.COLOR_WHITE)
+                T.fg)
             bb:paintRect(math.floor(px) - 2, math.floor(py) - 2, 5, 5,
-                Blitbuffer.COLOR_BLACK)
+                T.bg)
             if show_labels then
                 draw_text(bb, planet_names[key], px + 10, py - 8,
-                    math.floor(15 * L.scale), true, Blitbuffer.COLOR_WHITE)
+                    math.floor(15 * L.scale), true, T.fg)
             end
         end
     end
 
     local info_x, info_w = sl.info_x, sl.info_w
     local y = math.floor(70 * L.scale)
-    local d = draw_text_fit(bb, "星図", info_x + info_w / 2, y, info_w,
-        math.floor(30 * L.scale), true, Blitbuffer.COLOR_WHITE)
+    local d = draw_text_fit(bb, "今の空", info_x + info_w / 2, y, info_w,
+        math.floor(30 * L.scale), true, T.fg)
     y = y + d.h + math.floor(26 * L.scale)
     d = draw_text_fit(bb, os.date("%H:%M"), info_x + info_w / 2, y, info_w,
-        math.floor(40 * L.scale), true, Blitbuffer.COLOR_WHITE)
+        math.floor(40 * L.scale), true, T.fg)
     y = y + d.h + math.floor(22 * L.scale)
     draw_text_fit(bb, profile.label, info_x + info_w / 2, y, info_w,
-        math.floor(20 * L.scale), false, LIGHT_GRAY)
+        math.floor(20 * L.scale), false, T.sub)
 
     for _, row in ipairs(sl.toggles) do
         local on = self.settings:get(row.key)
         -- Bordered row: white frame, black inside.
-        bb:paintRect(info_x, row.y, info_w, row.h, Blitbuffer.COLOR_WHITE)
+        bb:paintRect(info_x, row.y, info_w, row.h, T.fg)
         bb:paintRect(info_x + 2, row.y + 2, info_w - 4, row.h - 4,
-            Blitbuffer.COLOR_BLACK)
+            T.bg)
         draw_text(bb, row.label, info_x + math.floor(22 * L.scale),
             row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
-            false, Blitbuffer.COLOR_WHITE)
+            false, T.fg)
         local state = on and "ON" or "OFF"
         local sw = text_width(state, math.floor(20 * L.scale), true)
         draw_text(bb, state,
             info_x + info_w - sw.w - math.floor(22 * L.scale),
             row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
-            true, on and Blitbuffer.COLOR_WHITE or GRAY)
+            true, on and T.fg or T.faint)
     end
     local last = sl.toggles[#sl.toggles]
     draw_text_fit(bb, "タップで切替", info_x + info_w / 2,
         last.y + last.h + math.floor(14 * L.scale), info_w,
-        math.floor(14 * L.scale), false, GRAY)
+        math.floor(14 * L.scale), false, T.faint)
 end
 
 --------------------------------------------------------------------------
@@ -1343,6 +1726,8 @@ function Frame:_settings_rows()
     return {
         { id = "profile", label = "地点",
           value = self:_profile().label },
+        { id = "theme", label = "表示モード",
+          value = st:get("theme") == "light" and "ライト" or "ダーク" },
         { id = "power_mode", label = "電源モード",
           value = st:get("power_mode") == "mains"
               and "常時給電" or "電池" },
@@ -1352,6 +1737,8 @@ function Frame:_settings_rows()
         { id = "photo_interval", label = "写真の送り間隔",
           value = string.format("%d分",
               math.floor((st:get("photo_interval") or 600) / 60)) },
+        { id = "clock_analog", label = "時計",
+          value = st:get("clock_analog") and "アナログ" or "デジタル" },
         { id = "star_labels", label = "星図の文字",
           value = onoff(st:get("star_labels")) },
         { id = "star_lines", label = "星図の星座線",
@@ -1367,8 +1754,8 @@ function Frame:_settings_layout(L)
     return {
         margin = margin,
         row_w = row_w,
-        top = math.floor(150 * L.scale),
-        row_h = math.floor(104 * L.scale),
+        top = math.floor(140 * L.scale),
+        row_h = math.floor(88 * L.scale),
         info_x = margin + row_w + math.floor(56 * L.scale),
         info_w = L.w - margin - row_w - math.floor(56 * L.scale) - margin,
     }
@@ -1404,10 +1791,24 @@ function Frame:_device_info()
     end
     add("astroframe", "v" .. VERSION)
     local ok_ver, koreader_ver = pcall(require, "version")
-    add("KOReader", ok_ver and tostring(koreader_ver) or nil)
+    local koreader_str = nil
+    if ok_ver and type(koreader_ver) == "table"
+        and koreader_ver.getShortVersion then
+        local ok2, v = pcall(function()
+            return koreader_ver:getShortVersion()
+        end)
+        if ok2 then koreader_str = tostring(v) end
+    elseif ok_ver and type(koreader_ver) == "string" then
+        koreader_str = koreader_ver
+    end
+    add("KOReader", koreader_str)
     add("端末", Device.model)
-    add("ファームウェア", Device.firmware_rev
-        or shell_output("cat /etc/prettyversion.txt"))
+    local firmware = Device.firmware_rev
+        or shell_output("cat /etc/prettyversion.txt")
+    if firmware then
+        firmware = firmware:gsub("%s*%(.*%)%s*$", "")
+    end
+    add("ファームウェア", firmware)
     -- IPv4 addresses per interface (wlan0, plus tailscale0 when present).
     local ip_out = shell_output("ip -4 addr show")
         or shell_output("ifconfig")
@@ -1459,7 +1860,8 @@ function Frame:_device_info()
 end
 
 function Frame:_paint_settings(bb, L)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local sl = self:_settings_layout(L)
     draw_text_fit(bb, "設定", L.w / 2, math.floor(44 * L.scale),
         L.w - sl.margin * 2, math.floor(32 * L.scale), true)
@@ -1472,24 +1874,24 @@ function Frame:_paint_settings(bb, L)
         draw_text(bb, row.value, sl.margin + sl.row_w - vw.w,
             y + math.floor(28 * L.scale), math.floor(21 * L.scale), true)
         bb:paintRect(sl.margin, y + sl.row_h - 2,
-            sl.row_w, 2, LIGHT_GRAY)
+            sl.row_w, 2, T.line)
     end
     draw_text_fit(bb, "行タップで切替（地点は左半分で前へ）",
         sl.margin + sl.row_w / 2,
         sl.top + #rows * sl.row_h + math.floor(18 * L.scale),
-        sl.row_w, math.floor(14 * L.scale), false, GRAY)
+        sl.row_w, math.floor(14 * L.scale), false, T.sub)
 
     -- Device information panel (right side).
     local ix, iw = sl.info_x, sl.info_w
     bb:paintRect(ix - math.floor(28 * L.scale), sl.top,
-        2, #rows * sl.row_h, LIGHT_GRAY)
+        2, #rows * sl.row_h, T.line)
     local y = sl.top
     local d = draw_text_fit(bb, "端末情報", ix + iw / 2, y, iw,
         math.floor(22 * L.scale), true)
     y = y + d.h + math.floor(20 * L.scale)
     for _, line in ipairs(self:_device_info()) do
         draw_text(bb, line.label, ix, y, math.floor(15 * L.scale),
-            false, GRAY)
+            false, T.sub)
         local vw = text_width(line.value, math.floor(15 * L.scale), false)
         if vw.w > iw * 0.62 then
             draw_text_fit(bb, line.value, ix + iw - iw * 0.31, y,
@@ -1520,6 +1922,9 @@ function Frame:_tap_settings(x, y, L)
         else
             st:set("profile_id", Profiles.next_id(st:get("profile_id")))
         end
+    elseif id == "theme" then
+        st:set("theme",
+            st:get("theme") == "light" and "dark" or "light")
     elseif id == "power_mode" then
         local mode = st:get("power_mode") == "mains"
             and "battery" or "mains"
@@ -1554,7 +1959,8 @@ function Frame:_tap_settings(x, y, L)
 end
 
 function Frame:_paint_placeholder(bb, L, ph)
-    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local cx = L.w / 2
     local y = math.floor(L.content_h * 0.32)
     local d = draw_text_fit(bb, ph.title, cx, y, L.w - math.floor(120 * L.scale),
@@ -1568,20 +1974,21 @@ function Frame:_paint_placeholder(bb, L, ph)
 end
 
 function Frame:_paint_button_bar(bb, L)
+    local T = self:_theme()
     local y = L.content_h
-    bb:paintRect(0, y, L.w, L.bar_h, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(0, y, L.w, L.bar_h, T.bg)
     local bw = L.w / #BUTTONS
     for i, button in ipairs(BUTTONS) do
         local bx = math.floor((i - 1) * bw)
         local active = button.id == self.screen_id
         if active then
             bb:paintRect(bx, y, math.ceil(bw), math.floor(5 * L.scale),
-                Blitbuffer.COLOR_WHITE)
+                T.fg)
         end
         draw_text_fit(bb, button.label, bx + bw / 2,
             y + math.floor(14 * L.scale), bw - math.floor(12 * L.scale),
             math.floor(20 * L.scale), active,
-            active and Blitbuffer.COLOR_WHITE or LIGHT_GRAY)
+            active and T.fg or T.sub)
     end
 end
 
@@ -1593,7 +2000,11 @@ function Frame:paintTo(bb, x, y)
         if self.screen_id == "home" then
             self:_paint_home(bb, L)
         elseif self.screen_id == "calendar" then
-            self:_paint_calendar(bb, L)
+            if self._cal_day then
+                self:_paint_calendar_day(bb, L)
+            else
+                self:_paint_calendar(bb, L)
+            end
         elseif self.screen_id == "clock" then
             self:_paint_clock(bb, L)
         elseif self.screen_id == "astro" then
@@ -1614,15 +2025,16 @@ function Frame:paintTo(bb, x, y)
         logger.err("astroframe: paint failed:", err)
         pcall(function()
             local L = self:_layout()
-            bb:paintRect(0, 0, L.w, L.h, Blitbuffer.COLOR_WHITE)
+            local T = self:_theme()
+            bb:paintRect(0, 0, L.w, L.h, T.bg)
             draw_text_centered(bb, "astroframe: 描画エラー", L.w / 2,
-                math.floor(L.h / 2 - 60 * L.scale), math.floor(44 * L.scale), true)
+                math.floor(L.h / 2 - 60 * L.scale), math.floor(44 * L.scale), true, T.fg)
             draw_text_fit(bb, tostring(err), L.w / 2,
                 math.floor(L.h / 2), L.w - math.floor(80 * L.scale),
-                math.floor(26 * L.scale))
+                math.floor(26 * L.scale), false, T.fg)
             draw_text_centered(bb, "電源ボタン長押しではなく、KOReaderを再起動してください",
                 L.w / 2, math.floor(L.h / 2 + 60 * L.scale),
-                math.floor(26 * L.scale))
+                math.floor(26 * L.scale), false, T.fg)
         end)
     end
 end

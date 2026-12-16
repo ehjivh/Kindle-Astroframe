@@ -71,7 +71,7 @@ end
 function ui_manager:unschedule() end
 
 local settings_store = {}
-package.preload["version"] = function() return "v2026.07.1" end
+package.preload["version"] = function() return { getShortVersion = function() return "v2026.07.1" end } end
 package.preload["ffi/blitbuffer"] = function()
     return { COLOR_BLACK = "black", COLOR_WHITE = "white", COLOR_GRAY = "gray", COLOR_LIGHT_GRAY = "lightgray" }
 end
@@ -212,7 +212,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.8.0")
+    info[1].label == "astroframe" and info[1].value == "v0.9.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -221,10 +221,10 @@ local sl = frame:_settings_layout(L)
 frame:onTap({ pos = { x = 700, y = sl.top + 10 } })
 check("profile toggled to work", plugin.settings:get("profile_id") == "work")
 -- Power mode row (2nd) toggles keep-awake off and on.
-frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h + 10 } })
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 2 + 10 } })
 check("power mode battery", plugin.settings:get("power_mode") == "battery"
     and plugin_share.keepalive == nil)
-frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h + 10 } })
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 2 + 10 } })
 check("power mode mains", plugin.settings:get("power_mode") == "mains"
     and plugin_share.keepalive == true)
 frame:show_screen("home")
@@ -265,6 +265,41 @@ frame:onTap({ pos = { x = stl.info_x + 20,
     y = stl.toggles[2].y + 10 } })
 check("star toggles back on", plugin.settings:get("star_labels") == true
     and plugin.settings:get("star_lines") == true)
+frame:show_screen("home")
+
+-- Calendar day detail: tap a day cell, paint, tap back.
+frame:show_screen("calendar")
+local cl = frame:_calendar_layout(L)
+local day_x = cl.margin + cl.col_w * 3.5
+local day_y = cl.grid_top + cl.row_h * 2.5
+frame:onTap({ pos = { x = math.floor(day_x), y = math.floor(day_y) } })
+check("calendar day selected", frame._cal_day ~= nil)
+frame:paintTo(bb, 0, 0)
+check("paint calendar day detail", frame.last_paint_error == nil)
+local best = frame:_best_window(frame:_profile(), 2026, 12, 16)
+check("best window sane", best.start_ts < best.end_ts
+    and best.score > 0)
+frame:onTap({ pos = { x = 400, y = 400 } })
+check("calendar day detail closed", frame._cal_day == nil)
+
+-- Analog clock toggle by tapping the clock screen.
+frame:show_screen("clock")
+frame:onTap({ pos = { x = 400, y = 400 } })
+check("analog clock on", plugin.settings:get("clock_analog") == true)
+frame:paintTo(bb, 0, 0)
+check("paint analog clock", frame.last_paint_error == nil)
+frame:onTap({ pos = { x = 400, y = 400 } })
+check("analog clock off", plugin.settings:get("clock_analog") == false)
+
+-- Light theme paints every screen without error.
+plugin.settings:set("theme", "light")
+for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather",
+    "starchart", "settings" }) do
+    frame:show_screen(id)
+    frame:paintTo(bb, 0, 0)
+    check("paint light " .. id, frame.last_paint_error == nil)
+end
+plugin.settings:set("theme", "dark")
 frame:show_screen("home")
 
 -- Diagonal swipe and two-finger tap take a screenshot with a path.
