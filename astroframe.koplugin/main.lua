@@ -37,7 +37,7 @@ local Weather = require("weather")
 local StarData = require("stardata")
 
 local Screen = Device.screen
-local VERSION = "0.5.1"
+local VERSION = "0.6.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -47,6 +47,8 @@ local DEFAULTS = {
     power_mode = "mains", -- "mains" (keep awake) or "battery" (allow sleep)
     rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
     autostart = false,
+    star_labels = true, -- constellation / star / planet names on the chart
+    star_lines = true, -- constellation lines on the chart
     photo_dir = nil, -- nil = Photos.default_dir()
 }
 
@@ -57,7 +59,7 @@ local BUTTONS = {
     { id = "astro", label = "天文" },
     { id = "weather", label = "天気" },
     { id = "starchart", label = "星図" },
-    { id = "profile", label = "地点" },
+    { id = "settings", label = "設定" },
     { id = "close", label = "閉じる" },
 }
 
@@ -78,7 +80,11 @@ function Settings:new()
     setmetatable(o, self)
     for k, v in pairs(DEFAULTS) do
         local saved = o.store:readSetting(k)
-        o.data[k] = saved ~= nil and saved or v
+        if saved ~= nil then
+            o.data[k] = saved
+        else
+            o.data[k] = v
+        end
     end
     return o
 end
@@ -356,12 +362,25 @@ function Frame:onTap(ges)
         if not button then return true end
         if button.id == "close" then
             self:close()
-        elseif button.id == "profile" then
-            local next_id = Profiles.next_id(self.settings:get("profile_id"))
-            self.settings:set("profile_id", next_id)
-            UIManager:setDirty(self, "full")
         else
             self:show_screen(button.id)
+        end
+        return true
+    end
+    if self.screen_id == "settings" then
+        self:_tap_settings(x, y, L)
+        return true
+    end
+    if self.screen_id == "starchart" then
+        local sl = self:_star_layout(L)
+        for _, row in ipairs(sl.toggles) do
+            if x >= sl.info_x and x <= sl.info_x + sl.info_w
+                and y >= row.y and y < row.y + row.h then
+                self.settings:set(row.key,
+                    not self.settings:get(row.key))
+                UIManager:setDirty(self, "full")
+                return true
+            end
         end
         return true
     end
@@ -1130,14 +1149,35 @@ end
 -- Star chart (Phase 4): zenith at center, horizon at the rim,
 -- north up, east to the left (the view looking up at the sky).
 -- Japanese constellation lines from StarData.
+-- Chart geometry shared by painting and tap handling. The radius leaves
+-- room for the cardinal labels so north and south are never clipped.
+function Frame:_star_layout(L)
+    local row_h = math.floor(76 * L.scale)
+    local toggles_y = math.floor(L.content_h * 0.54)
+    return {
+        cx = math.floor(L.w * 0.40),
+        cy = math.floor(L.content_h / 2),
+        radius = math.floor(math.min(
+            L.content_h / 2 - 66 * L.scale, L.w * 0.335)),
+        info_x = math.floor(L.w * 0.76),
+        info_w = L.w - math.floor(L.w * 0.76) - math.floor(36 * L.scale),
+        toggles = {
+            { key = "star_labels", label = "文字",
+              y = toggles_y, h = row_h },
+            { key = "star_lines", label = "星座線",
+              y = toggles_y + row_h + math.floor(18 * L.scale), h = row_h },
+        },
+    }
+end
+
 function Frame:_paint_star(bb, L)
     bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_BLACK)
     local profile = self:_profile()
     local jd = Astronomy.jd_from_unix(os.time())
-    local cx = math.floor(L.w * 0.42)
-    local cy = math.floor(L.content_h / 2)
-    local radius = math.floor(math.min(L.content_h / 2 - 24 * L.scale,
-        L.w * 0.40))
+    local sl = self:_star_layout(L)
+    local cx, cy, radius = sl.cx, sl.cy, sl.radius
+    local show_labels = self.settings:get("star_labels")
+    local show_lines = self.settings:get("star_lines")
 
     local function project(ra, dec)
         local h = Astronomy.equatorial_to_horizontal(
@@ -1167,13 +1207,15 @@ function Frame:_paint_star(bb, L)
     circle(radius, GRAY)
     circle(math.floor(radius * 2 / 3), DARK_GRAY)
     circle(math.floor(radius / 3), DARK_GRAY)
-    draw_text(bb, "北", cx, cy - radius - math.floor(34 * L.scale),
+    draw_text_centered(bb, "北", cx, cy - radius - math.floor(52 * L.scale),
         math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
-    draw_text(bb, "南", cx, cy + radius + math.floor(8 * L.scale),
+    draw_text_centered(bb, "南", cx, cy + radius + math.floor(14 * L.scale),
         math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
-    draw_text(bb, "東", cx - radius - math.floor(36 * L.scale), cy,
+    draw_text(bb, "東", cx - radius - math.floor(40 * L.scale),
+        cy - math.floor(17 * L.scale),
         math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
-    draw_text(bb, "西", cx + radius + math.floor(10 * L.scale), cy,
+    draw_text(bb, "西", cx + radius + math.floor(12 * L.scale),
+        cy - math.floor(17 * L.scale),
         math.floor(20 * L.scale), true, Blitbuffer.COLOR_WHITE)
 
     local projected = {}
@@ -1187,7 +1229,9 @@ function Frame:_paint_star(bb, L)
     for _, seg in ipairs(StarData.segments) do
         local a, b = projected[seg[2]], projected[seg[3]]
         if a and b then
-            line(a.x, a.y, b.x, b.y, GRAY)
+            if show_lines then
+                line(a.x, a.y, b.x, b.y, GRAY)
+            end
             local c = centroids[seg[1]]
             if not c then
                 c = { x = 0, y = 0, n = 0, alt = 0 }
@@ -1207,7 +1251,7 @@ function Frame:_paint_star(bb, L)
             math.floor(p.y - size / 2), size, size, Blitbuffer.COLOR_WHITE)
     end
     for abbr, c in pairs(centroids) do
-        if c.n >= 4 and c.alt / c.n > 15 then
+        if show_labels and c.n >= 4 and c.alt / c.n > 15 then
             local name = StarData.constellation_names[abbr]
             if name then
                 draw_text_fit(bb, name, c.x / c.n, c.y / c.n,
@@ -1218,7 +1262,7 @@ function Frame:_paint_star(bb, L)
     end
     for _, bright in ipairs(StarData.bright) do
         local p = projected[bright[1]]
-        if p and p.alt > 10 and bright[3] < 1.5 then
+        if show_labels and p and p.alt > 10 and bright[3] < 1.5 then
             draw_text(bb, bright[2], p.x + 8, p.y - 8,
                 math.floor(14 * L.scale), false, Blitbuffer.COLOR_WHITE)
         end
@@ -1231,8 +1275,10 @@ function Frame:_paint_star(bb, L)
         paint_moon(bb, math.floor(mx), math.floor(my),
             math.floor(16 * L.scale), phase.illumination, phase.is_waxing,
             Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, GRAY)
-        draw_text(bb, "月", mx + 20, my - 8, math.floor(15 * L.scale),
-            true, Blitbuffer.COLOR_WHITE)
+        if show_labels then
+            draw_text(bb, "月", mx + 20, my - 8, math.floor(15 * L.scale),
+                true, Blitbuffer.COLOR_WHITE)
+        end
     end
     local planet_names = {
         mercury = "水星", venus = "金星", mars = "火星",
@@ -1247,34 +1293,145 @@ function Frame:_paint_star(bb, L)
                 Blitbuffer.COLOR_WHITE)
             bb:paintRect(math.floor(px) - 2, math.floor(py) - 2, 5, 5,
                 Blitbuffer.COLOR_BLACK)
-            draw_text(bb, planet_names[key], px + 10, py - 8,
-                math.floor(15 * L.scale), true, Blitbuffer.COLOR_WHITE)
+            if show_labels then
+                draw_text(bb, planet_names[key], px + 10, py - 8,
+                    math.floor(15 * L.scale), true, Blitbuffer.COLOR_WHITE)
+            end
         end
     end
 
-    local info_x = cx + radius + math.floor(90 * L.scale)
-    local info_w = L.w - info_x - math.floor(40 * L.scale)
-    local y = math.floor(60 * L.scale)
+    local info_x, info_w = sl.info_x, sl.info_w
+    local y = math.floor(70 * L.scale)
     local d = draw_text_fit(bb, "星図", info_x + info_w / 2, y, info_w,
         math.floor(30 * L.scale), true, Blitbuffer.COLOR_WHITE)
     y = y + d.h + math.floor(26 * L.scale)
     d = draw_text_fit(bb, os.date("%H:%M"), info_x + info_w / 2, y, info_w,
         math.floor(40 * L.scale), true, Blitbuffer.COLOR_WHITE)
     y = y + d.h + math.floor(22 * L.scale)
-    local lst = Astronomy.lst(jd, profile.lon)
-    local lines = {
-        profile.label,
-        string.format("恒星時 %02d:%02d", math.floor(lst / 15),
-            math.floor((lst / 15 % 1) * 60)),
-        "中心が天頂、外周が地平線",
-        "北が上、東が左",
-        "星座線は日本式",
-    }
-    for _, text in ipairs(lines) do
-        d = draw_text_fit(bb, text, info_x + info_w / 2, y, info_w,
-            math.floor(17 * L.scale), false, LIGHT_GRAY)
-        y = y + d.h + math.floor(16 * L.scale)
+    draw_text_fit(bb, profile.label, info_x + info_w / 2, y, info_w,
+        math.floor(20 * L.scale), false, LIGHT_GRAY)
+
+    for _, row in ipairs(sl.toggles) do
+        local on = self.settings:get(row.key)
+        -- Bordered row: white frame, black inside.
+        bb:paintRect(info_x, row.y, info_w, row.h, Blitbuffer.COLOR_WHITE)
+        bb:paintRect(info_x + 2, row.y + 2, info_w - 4, row.h - 4,
+            Blitbuffer.COLOR_BLACK)
+        draw_text(bb, row.label, info_x + math.floor(22 * L.scale),
+            row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
+            false, Blitbuffer.COLOR_WHITE)
+        local state = on and "ON" or "OFF"
+        local sw = text_width(state, math.floor(20 * L.scale), true)
+        draw_text(bb, state,
+            info_x + info_w - sw.w - math.floor(22 * L.scale),
+            row.y + math.floor(20 * L.scale), math.floor(20 * L.scale),
+            true, on and Blitbuffer.COLOR_WHITE or GRAY)
     end
+    local last = sl.toggles[#sl.toggles]
+    draw_text_fit(bb, "タップで切替", info_x + info_w / 2,
+        last.y + last.h + math.floor(14 * L.scale), info_w,
+        math.floor(14 * L.scale), false, GRAY)
+end
+
+--------------------------------------------------------------------------
+-- Settings screen (reached from the button bar; location lives here now)
+--------------------------------------------------------------------------
+
+function Frame:_settings_rows()
+    local st = self.settings
+    local function onoff(v) return v and "ON" or "OFF" end
+    return {
+        { id = "profile", label = "地点",
+          value = self:_profile().label },
+        { id = "power_mode", label = "電源モード",
+          value = st:get("power_mode") == "mains"
+              and "常時給電" or "電池" },
+        { id = "rotation", label = "横置きの向き",
+          value = st:get("rotation") == "clockwise"
+              and "時計回り" or "反時計回り" },
+        { id = "photo_interval", label = "写真の送り間隔",
+          value = string.format("%d分",
+              math.floor((st:get("photo_interval") or 600) / 60)) },
+        { id = "star_labels", label = "星図の文字",
+          value = onoff(st:get("star_labels")) },
+        { id = "star_lines", label = "星図の星座線",
+          value = onoff(st:get("star_lines")) },
+        { id = "autostart", label = "KOReader起動時に自動で開く",
+          value = onoff(st:get("autostart")) },
+    }
+end
+
+function Frame:_settings_layout(L)
+    return {
+        margin = math.floor(90 * L.scale),
+        top = math.floor(150 * L.scale),
+        row_h = math.floor(104 * L.scale),
+    }
+end
+
+function Frame:_paint_settings(bb, L)
+    bb:paintRect(0, 0, L.w, L.content_h, Blitbuffer.COLOR_WHITE)
+    local sl = self:_settings_layout(L)
+    draw_text_fit(bb, "設定", L.w / 2, math.floor(44 * L.scale),
+        L.w - sl.margin * 2, math.floor(32 * L.scale), true)
+    local rows = self:_settings_rows()
+    for i, row in ipairs(rows) do
+        local y = sl.top + (i - 1) * sl.row_h
+        draw_text(bb, row.label, sl.margin,
+            y + math.floor(28 * L.scale), math.floor(22 * L.scale), false)
+        local vw = text_width(row.value, math.floor(22 * L.scale), true)
+        draw_text(bb, row.value, L.w - sl.margin - vw.w,
+            y + math.floor(28 * L.scale), math.floor(22 * L.scale), true)
+        bb:paintRect(sl.margin, y + sl.row_h - 2,
+            L.w - sl.margin * 2, 2, LIGHT_GRAY)
+    end
+    draw_text_fit(bb, "行をタップすると切り替わります", L.w / 2,
+        sl.top + #rows * sl.row_h + math.floor(18 * L.scale),
+        L.w - sl.margin * 2, math.floor(15 * L.scale), false, GRAY)
+end
+
+function Frame:_tap_settings(x, y, L)
+    local sl = self:_settings_layout(L)
+    local rows = self:_settings_rows()
+    local idx = math.floor((y - sl.top) / sl.row_h) + 1
+    if y < sl.top or idx < 1 or idx > #rows then
+        return
+    end
+    local id = rows[idx].id
+    local st = self.settings
+    if id == "profile" then
+        st:set("profile_id", Profiles.next_id(st:get("profile_id")))
+    elseif id == "power_mode" then
+        local mode = st:get("power_mode") == "mains"
+            and "battery" or "mains"
+        st:set("power_mode", mode)
+        if mode == "mains" then
+            self:_start_keep_awake()
+        else
+            self:_stop_keep_awake()
+        end
+    elseif id == "rotation" then
+        local rot = st:get("rotation") == "clockwise"
+            and "counter" or "clockwise"
+        st:set("rotation", rot)
+        Screen:setRotationMode(rot == "counter"
+            and Screen.DEVICE_ROTATED_COUNTER_CLOCKWISE
+            or Screen.DEVICE_ROTATED_CLOCKWISE)
+    elseif id == "photo_interval" then
+        local choices = { 300, 600, 900, 1800 }
+        local cur = st:get("photo_interval") or 600
+        local nxt = choices[1]
+        for i, v in ipairs(choices) do
+            if v == cur then
+                nxt = choices[i % #choices + 1]
+                break
+            end
+        end
+        st:set("photo_interval", nxt)
+    else
+        st:set(id, not st:get(id))
+    end
+    UIManager:setDirty(self, "full")
 end
 
 function Frame:_paint_placeholder(bb, L, ph)
@@ -1302,11 +1459,7 @@ function Frame:_paint_button_bar(bb, L)
             bb:paintRect(bx, y, math.ceil(bw), math.floor(5 * L.scale),
                 Blitbuffer.COLOR_WHITE)
         end
-        local label = button.label
-        if button.id == "profile" then
-            label = self:_profile().label
-        end
-        draw_text_fit(bb, label, bx + bw / 2,
+        draw_text_fit(bb, button.label, bx + bw / 2,
             y + math.floor(14 * L.scale), bw - math.floor(12 * L.scale),
             math.floor(20 * L.scale), active,
             active and Blitbuffer.COLOR_WHITE or LIGHT_GRAY)
@@ -1330,6 +1483,8 @@ function Frame:paintTo(bb, x, y)
             self:_paint_weather(bb, L)
         elseif self.screen_id == "starchart" then
             self:_paint_star(bb, L)
+        elseif self.screen_id == "settings" then
+            self:_paint_settings(bb, L)
         else
             self:_paint_placeholder(bb, L, PLACEHOLDERS[self.screen_id])
         end

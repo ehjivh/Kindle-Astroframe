@@ -196,7 +196,7 @@ check("current photo chosen", frame.current_photo ~= nil)
 local bb = { rects = 0 }
 function bb:paintRect() self.rects = self.rects + 1 end
 
-for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart" }) do
+for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchart", "settings" }) do
     frame:show_screen(id)
     frame:paintTo(bb, 0, 0)
     check("paint " .. id, frame.screen_id == id
@@ -204,11 +204,22 @@ for _, id in ipairs({ "home", "calendar", "clock", "astro", "weather", "starchar
 end
 check("paint drew rects", bb.rects > 0)
 
--- Tap the profile button (7th of 8) in the button bar.
+-- Tap the settings button (7th of 8), then the location row.
 local L = frame:_layout()
 frame:show_screen("home")
 frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
+check("settings screen opened", frame.screen_id == "settings")
+local sl = frame:_settings_layout(L)
+frame:onTap({ pos = { x = 400, y = sl.top + 10 } })
 check("profile toggled to work", plugin.settings:get("profile_id") == "work")
+-- Power mode row (2nd) toggles keep-awake off and on.
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h + 10 } })
+check("power mode battery", plugin.settings:get("power_mode") == "battery"
+    and plugin_share.keepalive == nil)
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h + 10 } })
+check("power mode mains", plugin.settings:get("power_mode") == "mains"
+    and plugin_share.keepalive == true)
+frame:show_screen("home")
 
 -- Tap content area advances the photo.
 local before = frame.current_photo
@@ -226,6 +237,27 @@ frame:onSwipe({ direction = "west" })
 check("swipe west to calendar", frame.screen_id == "calendar")
 frame:onSwipe({ direction = "east" })
 check("swipe east back home", frame.screen_id == "home")
+
+-- Star chart toggles: labels and lines flip and persist as false.
+frame:show_screen("starchart")
+local stl = frame:_star_layout(L)
+frame:onTap({ pos = { x = stl.info_x + 20,
+    y = stl.toggles[1].y + 10 } })
+check("star labels off", plugin.settings:get("star_labels") == false)
+frame:paintTo(bb, 0, 0)
+check("paint starchart labels off", frame.last_paint_error == nil)
+frame:onTap({ pos = { x = stl.info_x + 20,
+    y = stl.toggles[2].y + 10 } })
+check("star lines off", plugin.settings:get("star_lines") == false)
+frame:paintTo(bb, 0, 0)
+check("paint starchart lines off", frame.last_paint_error == nil)
+frame:onTap({ pos = { x = stl.info_x + 20,
+    y = stl.toggles[1].y + 10 } })
+frame:onTap({ pos = { x = stl.info_x + 20,
+    y = stl.toggles[2].y + 10 } })
+check("star toggles back on", plugin.settings:get("star_labels") == true
+    and plugin.settings:get("star_lines") == true)
+frame:show_screen("home")
 
 -- Diagonal swipe and two-finger tap take a screenshot with a path.
 frame:onSwipe({ direction = "northeast" })
