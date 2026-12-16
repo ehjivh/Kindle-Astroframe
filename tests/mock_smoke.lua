@@ -71,12 +71,13 @@ function ui_manager:unschedule() end
 
 local settings_store = {}
 package.preload["ffi/blitbuffer"] = function()
-    return { COLOR_BLACK = "black", COLOR_WHITE = "white" }
+    return { COLOR_BLACK = "black", COLOR_WHITE = "white", COLOR_GRAY = "gray", COLOR_LIGHT_GRAY = "lightgray" }
 end
 package.preload["datastorage"] = function()
     return {
         getSettingsDir = function() return "/tmp/astroframe_settings" end,
-        getDataDir = function() return "/mnt/us/koreader" end,
+        getDataDir = function() return "." end,
+        getFullDataDir = function() return "/mnt/us/koreader" end,
     }
 end
 package.preload["device"] = function()
@@ -102,7 +103,11 @@ package.preload["ui/widget/imagewidget"] = function()
     local W = make_class()
     function W:paintTo() self.painted = true end
     function W:free() self.freed = true end
-    function W:getSize() return { w = self.width, h = self.height } end
+    function W:getOriginalSize() return { w = 1600, h = 1200 } end
+    function W:getSize()
+        local sf = self.scale_factor or 1
+        return { w = math.floor(1600 * sf), h = math.floor(1200 * sf) }
+    end
     return W
 end
 package.preload["ui/widget/infomessage"] = function()

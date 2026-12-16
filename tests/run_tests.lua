@@ -6,6 +6,7 @@ package.path = "astroframe.koplugin/?.lua;" .. package.path
 
 local Logic = require("logic")
 local Profiles = require("profiles")
+local Astronomy = require("astronomy")
 
 local failures = 0
 local function check(name, cond)
@@ -93,6 +94,47 @@ eq("profile next", Profiles.next_id("home"), "work")
 eq("profile next wraps", Profiles.next_id("work"), "home")
 check("profile home coords are rough",
     Profiles.get("home").lat == 34.17 and Profiles.get("home").lon == 135.21)
+
+-- Astronomy (Phase 2), cross-checked against Astro_Observing_MCP output
+-- for 2026-12-15 at 34.17, 135.21 (JST = UTC+9).
+local function near(name, got, want, tol)
+    check(string.format("%s (got %s, want %s +-%s)", name,
+        tostring(got), tostring(want), tostring(tol)),
+        got ~= nil and math.abs(got - want) <= tol)
+end
+local function jd_jst_hhmm(jd)
+    local sec = math.floor(Astronomy.jd_to_unix(jd) + 9 * 3600) % 86400
+    return string.format("%02d:%02d", math.floor(sec / 3600),
+        math.floor(sec % 3600 / 60))
+end
+-- 2026-12-15 00:00 JST = 2026-12-14 15:00 UTC
+-- unix for 2026-12-15 00:00 UTC is 1797292800; JST midnight is 9h earlier
+local day_start = Astronomy.jd_from_unix(1797292800 - 9 * 3600)
+local sun = Astronomy.sun_events(34.17, 135.21, day_start)
+eq("sunrise 2026-12-15", jd_jst_hhmm(sun.sunrise), "06:57")
+eq("sunset 2026-12-15", jd_jst_hhmm(sun.sunset), "16:50")
+local moon_ev = Astronomy.moon_events(34.17, 135.21, day_start)
+eq("moonrise 2026-12-15", jd_jst_hhmm(moon_ev.moonrise), "10:58")
+eq("moonset 2026-12-15", jd_jst_hhmm(moon_ev.moonset), "22:20")
+local noon_jd = day_start + 0.5
+local phase = Astronomy.moon_phase(noon_jd)
+near("moon age noon", phase.age_days, 5.84, 0.1)
+near("moon illumination noon", phase.illumination, 0.2983, 0.02)
+check("moon waxing", phase.is_waxing == true)
+for _, key in ipairs(Astronomy.planet_keys()) do
+    local pos = Astronomy.planet_position(key, noon_jd)
+    check("planet " .. key .. " sane",
+        pos.ra >= 0 and pos.ra < 360 and math.abs(pos.dec) <= 90
+        and pos.magnitude > -5 and pos.magnitude < 10)
+end
+eq("azimuth name north", Astronomy.azimuth_name_ja(0), "北")
+eq("azimuth name east", Astronomy.azimuth_name_ja(90), "東")
+check("twilight order",
+    sun.astronomical_dawn < sun.civil_dawn
+    and sun.civil_dawn < sun.sunrise
+    and sun.sunset < sun.civil_dusk
+    and sun.civil_dusk < sun.astronomical_dusk)
+
 
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
