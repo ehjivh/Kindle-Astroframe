@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.21.1"
+local VERSION = "0.21.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -246,6 +246,60 @@ local function paint_battery(bb, cx, cy, scale, color)
         y + math.floor((h - ldim.h) / 2) - math.floor(3 * scale),
         math.floor(15 * scale), false, color)
     return total
+end
+
+-- Anomaly icons (vector-drawn, centred at cx, cy, ~44px box).
+local function paint_icon_battery_low(bb, cx, cy, scale, color)
+    local w, h = math.floor(52 * scale), math.floor(28 * scale)
+    local x, y = math.floor(cx - w / 2), math.floor(cy - h / 2)
+    bb:paintRect(x, y, w, 3, color)
+    bb:paintRect(x, y + h - 3, w, 3, color)
+    bb:paintRect(x, y, 3, h, color)
+    bb:paintRect(x + w - 3, y, 3, h, color)
+    bb:paintRect(x + w + 2, y + math.floor(h / 4), 4,
+        math.floor(h / 2), color)
+    bb:paintRect(x + 5, y + 5, math.floor(8 * scale), h - 10, color)
+    draw_text(bb, "!", cx + math.floor(10 * scale),
+        cy - math.floor(16 * scale), math.floor(20 * scale), true, color)
+end
+
+local function paint_icon_no_power(bb, cx, cy, scale, color)
+    -- Plug body with two prongs and a slash.
+    local w = math.floor(30 * scale)
+    local x = math.floor(cx - w / 2)
+    local y = math.floor(cy - 6 * scale)
+    bb:paintRect(x + math.floor(6 * scale), y - math.floor(20 * scale),
+        4, math.floor(16 * scale), color)
+    bb:paintRect(x + w - math.floor(10 * scale),
+        y - math.floor(20 * scale), 4, math.floor(16 * scale), color)
+    bb:paintRect(x, y - math.floor(6 * scale), w,
+        math.floor(20 * scale), color)
+    bb:paintRect(cx - 2, y + math.floor(14 * scale), 4,
+        math.floor(16 * scale), color)
+    for i = 0, 20 do
+        local t = i / 20
+        bb:paintRect(math.floor(cx - 26 * scale + 52 * scale * t),
+            math.floor(cy + 24 * scale - 48 * scale * t), 4, 4, color)
+    end
+end
+
+local function paint_icon_no_wifi(bb, cx, cy, scale, color)
+    -- Wi-Fi arcs (concentric ring segments) with a slash.
+    for _, r in ipairs({ 12, 22, 32 }) do
+        local rr = r * scale
+        for deg = 225, 315, 6 do
+            local rad = math.rad(deg)
+            bb:paintRect(math.floor(cx + rr * math.cos(rad)) - 2,
+                math.floor(cy + 14 * scale + rr * math.sin(rad)) - 2,
+                4, 4, color)
+        end
+    end
+    bb:paintRect(cx - 3, math.floor(cy + 12 * scale), 6, 6, color)
+    for i = 0, 20 do
+        local t = i / 20
+        bb:paintRect(math.floor(cx - 26 * scale + 52 * scale * t),
+            math.floor(cy + 24 * scale - 48 * scale * t), 4, 4, color)
+    end
 end
 
 --------------------------------------------------------------------------
@@ -1179,11 +1233,11 @@ function Frame:_paint_home(bb, L)
     local notices = {}
     if self.settings:get("power_mode") == "battery"
         and capacity and capacity < 20 then
-        notices[#notices + 1] = "電池残量が低下しています"
+        notices[#notices + 1] = paint_icon_battery_low
     end
     if self.settings:get("power_mode") == "mains"
         and capacity and capacity < 95 and not charging then
-        notices[#notices + 1] = "給電されていません"
+        notices[#notices + 1] = paint_icon_no_power
     end
     local now_ts = os.time()
     if not self._wifi_check_at or now_ts - self._wifi_check_at >= 60 then
@@ -1194,14 +1248,16 @@ function Frame:_paint_home(bb, L)
             or ip_out:match("inet (%d+%.%d+%.%d+%.%d+)") ~= "127.0.0.1"
     end
     if not self._wifi_ok then
-        notices[#notices + 1] = "Wi-Fi未接続"
+        notices[#notices + 1] = paint_icon_no_wifi
     end
-    local ny = L.content_h - math.floor(104 * L.scale)
-        - (#notices - 1) * math.floor(36 * L.scale)
-    for _, notice in ipairs(notices) do
-        draw_text_fit(bb, notice, cx, ny, max_w,
-            math.floor(15 * L.scale), true, T.fg)
-        ny = ny + math.floor(36 * L.scale)
+    if #notices > 0 then
+        local icon_w = math.floor(84 * L.scale)
+        local start_x = cx - icon_w * (#notices - 1) / 2
+        local iy = L.content_h - math.floor(104 * L.scale)
+        for i, paint_icon in ipairs(notices) do
+            paint_icon(bb, start_x + icon_w * (i - 1), iy,
+                L.scale, T.fg)
+        end
     end
     paint_battery(bb, cx, L.content_h - math.floor(52 * L.scale),
         L.scale, T.sub)
