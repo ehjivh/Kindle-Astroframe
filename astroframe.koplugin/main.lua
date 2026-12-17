@@ -40,7 +40,7 @@ local ISS = require("astroframe_iss")
 local Battery = require("astroframe_battery")
 
 local Screen = Device.screen
-local VERSION = "0.23.0"
+local VERSION = "0.23.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -2357,14 +2357,12 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         end
     end
 
-    -- Azimuth spokes every 30 degrees, dotted like the altitude rings.
+    -- Azimuth spokes every 30 degrees, drawn exactly like the
+    -- altitude rings (solid 2px, same color).
     for az = 0, 330, 30 do
         local a = math.rad(az)
-        local step = math.max(8, math.floor(14 * L.scale))
-        for r = step, radius, step do
-            bb:paintRect(math.floor(cx - r * math.sin(a)) - 1,
-                math.floor(cy - r * math.cos(a)) - 1, 3, 3, T.line)
-        end
+        line(cx, cy, cx - radius * math.sin(a),
+            cy - radius * math.cos(a), T.line)
     end
     circle(math.floor(radius * 2 / 3), T.line)
     circle(math.floor(radius / 3), T.line)
