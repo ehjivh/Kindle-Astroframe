@@ -63,6 +63,8 @@ Jailbreak済みKindle Paperwhite（第7世代／PW3）を、横置きのフォ�
 
 ## 導入
 
+前提として、JailbreakとKOReaderの導入が必要である。作者の端末（PW3）は [Kindle Modding の Jailbreak Wizard](https://kindlemodding.org/jailbreak-wizard.html) の手順に従ってJailbreakした。
+
 1. `astroframe.koplugin` フォルダをKindleの `koreader/plugins/` へコピーする。改行コードがCRLFに変換されないよう注意する（git clone経由の場合は `.gitattributes` でLF固定済み）。
 2. Kindleの `documents/astroframe/photos/` へ写真（JPEG／PNG）を入れる。横置き1448×1072へ切り抜き、グレースケール化した画像を推奨する。
 3. KOReaderを再起動し、ツールメニュー「その他のツール ＞ 星空フォトフレーム ＞ 開く」で起動する。
