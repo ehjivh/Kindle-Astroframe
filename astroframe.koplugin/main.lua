@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.21.3"
+local VERSION = "0.21.4"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -636,6 +636,10 @@ function Frame:_schedule_minute_tick()
             and os.date("*t").min % 15 ~= 0 then
             self:_schedule_minute_tick()
             return
+        end
+        if self._keep_awake and Device:isKindle() then
+            os.execute(
+                "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
         end
         self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
@@ -3391,7 +3395,7 @@ function Frame:_tap_settings(x, y, L)
         local mode = st:get("power_mode") == "mains"
             and "battery" or "mains"
         st:set("power_mode", mode)
-        if mode == "mains" then
+        if mode == "mains" or st:get("ultra_low_power") then
             self:_start_keep_awake()
         else
             self:_stop_keep_awake()
@@ -3424,9 +3428,15 @@ function Frame:_tap_settings(x, y, L)
     end
     if id == "ultra_low_power" then
         if st:get("ultra_low_power") then
-            self:_stop_keep_awake()
+            -- Ultra low power keeps the screen up (dimmed, 15-min
+            -- updates); it must not allow sleep, or the Kindle
+            -- screensaver replaces the dashboard.
+            self:_start_keep_awake()
         elseif st:get("power_mode") == "mains" then
             self:_start_keep_awake()
+            self:_restore_frontlight()
+        else
+            self:_stop_keep_awake()
             self:_restore_frontlight()
         end
         self:_apply_night_dim()
