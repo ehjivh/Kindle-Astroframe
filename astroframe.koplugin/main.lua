@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.21.2"
+local VERSION = "0.21.3"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1243,9 +1243,13 @@ function Frame:_paint_home(bb, L)
     if not self._wifi_check_at or now_ts - self._wifi_check_at >= 60 then
         self._wifi_check_at = now_ts
         local ip_out = shell_output("ip -4 addr show") or ""
-        self._wifi_ok = ip_out:match("inet (%d+%.%d+%.%d+%.%d+)")
-            ~= nil and not ip_out:match("inet 127%.0%.0%.1")
-            or ip_out:match("inet (%d+%.%d+%.%d+%.%d+)") ~= "127.0.0.1"
+        self._wifi_ok = false
+        for addr in ip_out:gmatch("inet (%d+%.%d+%.%d+%.%d+)") do
+            if addr ~= "127.0.0.1" then
+                self._wifi_ok = true
+                break
+            end
+        end
     end
     if not self._wifi_ok then
         notices[#notices + 1] = paint_icon_no_wifi
