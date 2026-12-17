@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.21.4"
+local VERSION = "0.22.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1521,6 +1521,18 @@ function Frame:_paint_calendar_day(bb, L)
     ly = row(lx, ly, lw, "南中", string.format("%s（高度%.0f°）",
         jd_time(moon.transit and moon.transit.jd),
         moon.transit and moon.transit.altitude or 0))
+    local ls = Astronomy.lunisolar(Astronomy.jd_from_unix(noon))
+    if ls then
+        ly = row(lx, ly, lw, "旧暦", string.format("%s%d月%d日",
+            ls.leap and "閏" or "", ls.month, ls.day))
+    end
+    local term_today = Astronomy.solar_term(
+        Astronomy.jd_from_unix(noon))
+    local term_yesterday = Astronomy.solar_term(
+        Astronomy.jd_from_unix(noon - 86400))
+    if term_today.current ~= term_yesterday.current then
+        ly = row(lx, ly, lw, "二十四節気", term_today.current)
+    end
 
     -- Right column: best window first, then sun and planets.
     local rx = margin + lw + math.floor(70 * L.scale)
@@ -1600,9 +1612,20 @@ function Frame:_paint_calendar_day(bb, L)
     d = draw_text_fit(bb, "20:00に見える惑星",
         rx + rw / 2, ry, rw, math.floor(18 * L.scale), true, T.sub)
     ry = ry + d.h + math.floor(8 * L.scale)
-    draw_text_fit(bb,
+    d = draw_text_fit(bb,
         #visible > 0 and table.concat(visible, "、") or "なし",
         rx + rw / 2, ry, rw, math.floor(17 * L.scale), false, T.sub)
+    ry = ry + d.h + math.floor(16 * L.scale)
+    local showers = Logic.meteor_showers_active(sel.month, sel.day)
+    if #showers > 0 then
+        local parts = {}
+        for _, shower in ipairs(showers) do
+            parts[#parts + 1] = shower.name
+                .. (shower.near_peak and "（極大期）" or "")
+        end
+        draw_text_fit(bb, "流星群 " .. table.concat(parts, "、"),
+            rx + rw / 2, ry, rw, math.floor(17 * L.scale), true, T.fg)
+    end
     -- Weather for the selected day when it is within a week ahead.
     local today = os.date("*t")
     local sel_days = math.floor((os.time{ year = sel.year,
@@ -2331,9 +2354,20 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         end
     end
 
-    circle(radius, T.faint)
+    -- Azimuth spokes every 30 degrees, same weight as altitude rings.
+    for az = 0, 330, 30 do
+        local a = math.rad(az)
+        line(cx, cy, cx - radius * math.sin(a),
+            cy - radius * math.cos(a), T.line)
+    end
     circle(math.floor(radius * 2 / 3), T.line)
     circle(math.floor(radius / 3), T.line)
+    -- Horizon: darker, solid, thicker.
+    for i = 0, 720 do
+        local a = math.rad(i / 2)
+        bb:paintRect(cx + math.floor(radius * math.cos(a)) - 1,
+            cy + math.floor(radius * math.sin(a)) - 1, 4, 4, T.fg)
+    end
     draw_text_centered(bb, "北", cx, cy - radius - math.floor(52 * L.scale),
         math.floor(20 * L.scale), true, T.fg)
     draw_text_centered(bb, "南", cx, cy + radius + math.floor(14 * L.scale),
@@ -2413,7 +2447,21 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
                 math.floor(15 * L.scale), true, T.fg)
         end
     end
-    -- Moon and planets
+    -- Sun, moon and planets
+    local sun_pos = Astronomy.sun_position(jd)
+    local sx, sy = project(sun_pos.ra, sun_pos.dec)
+    if sx then
+        local sr = math.floor(13 * L.scale)
+        for dy = -sr, sr do
+            local dx = math.floor(math.sqrt(sr * sr - dy * dy))
+            bb:paintRect(math.floor(sx) - dx, math.floor(sy) + dy,
+                dx * 2, 1, T.fg)
+        end
+        if show_labels then
+            draw_text(bb, "太陽", sx + sr + 6, sy - 8,
+                math.floor(15 * L.scale), true, T.fg)
+        end
+    end
     local moon = Astronomy.moon_position(jd)
     local mx, my = project(moon.ra, moon.dec)
     if mx then
