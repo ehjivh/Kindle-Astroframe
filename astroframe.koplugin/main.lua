@@ -38,9 +38,10 @@ local Weather = require("astroframe_weather")
 local StarData = require("astroframe_stardata")
 local ISS = require("astroframe_iss")
 local Battery = require("astroframe_battery")
+local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.23.1"
+local VERSION = "0.24.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -56,6 +57,7 @@ local DEFAULTS = {
     night_dim = true, -- dim the frontlight 23:00-06:00
     ultra_low_power = false, -- 15-min updates, dim light, sleep allowed
     clock_analog = false,
+    switchbot = false, -- SwitchBot meter temperature (opt-in)
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
     photo_dir = nil, -- nil = Photos.default_dir()
@@ -635,6 +637,9 @@ end
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
         self:_battery_log_sample()
+        if not self.settings:get("ultra_low_power") then
+            self:_switchbot_tick()
+        end
         if self.settings:get("ultra_low_power")
             and os.date("*t").min % 15 ~= 0 then
             self:_schedule_minute_tick()
@@ -1232,6 +1237,15 @@ function Frame:_paint_home(bb, L)
             y = y + math.floor(40 * L.scale)
             draw_text_fit(bb, table.concat(names, "・"), cx, y, max_w,
                 math.floor(16 * L.scale), true, T.fg)
+        end
+    end
+
+    local sb_lines = self:_switchbot_lines()
+    if sb_lines then
+        for _, line in ipairs(sb_lines) do
+            y = y + math.floor(40 * L.scale)
+            draw_text_fit(bb, line, cx, y, max_w,
+                math.floor(19 * L.scale), true, T.fg)
         end
     end
 
@@ -2180,6 +2194,14 @@ function Frame:_paint_weather(bb, L)
     y = y + d.h + math.floor(18 * L.scale)
     bb:paintRect(margin, y, L.w - margin * 2, 2, T.fg)
     y = y + math.floor(28 * L.scale)
+    local sb_lines = self:_switchbot_lines()
+    if sb_lines then
+        d = draw_text_fit(bb,
+            "現在の気温（実測） " .. table.concat(sb_lines, "　"),
+            L.w / 2, y, L.w - margin * 2,
+            math.floor(20 * L.scale), true, T.fg)
+        y = y + d.h + math.floor(20 * L.scale)
+    end
 
     local weather = self:_weather_data()
     if not weather or not weather.forecast then
@@ -3132,6 +3154,10 @@ function Frame:_settings_rows(page)
               value = onoff(st:get("star_labels")) },
             { id = "star_lines", label = "星図の星座線",
               value = onoff(st:get("star_lines")) },
+            { id = "switchbot", label = "SwitchBot気温",
+              value = onoff(st:get("switchbot")) },
+            { id = "switchbot_graph", label = "気温履歴グラフ",
+              value = "開く ›" },
         }
     end
     return {
@@ -3283,6 +3309,183 @@ function Frame:_paint_battery_history(bb, L)
     end
 end
 
+-- SwitchBot meters: fetched every 15 minutes when enabled in
+-- settings; readings are logged locally for the history graph.
+function Frame:_switchbot_tick()
+    if not self.settings:get("switchbot") then return end
+    local now = os.time()
+    if self._switchbot_at and now - self._switchbot_at < 900 then
+        return
+    end
+    self._switchbot_at = now
+    local dir = DataStorage:getSettingsDir()
+    local cfg, err = SwitchBot.load_config(dir)
+    if not cfg then
+        self._switchbot_error = err
+        return
+    end
+    self._switchbot_error = nil
+    self._switchbot_cfg = cfg
+    self._switchbot_now = self._switchbot_now or {}
+    for _, dev in ipairs(cfg.devices) do
+        local temp, hum, ferr = SwitchBot.fetch(cfg, dev.id)
+        if temp then
+            self._switchbot_now[dev.id] = {
+                temp = temp, humidity = hum, at = now,
+                label = dev.label,
+            }
+            SwitchBot.sample(dir, dev.id, temp, hum)
+        else
+            self._switchbot_error = ferr
+        end
+    end
+end
+
+function Frame:_switchbot_lines()
+    if not self.settings:get("switchbot") then return nil end
+    if self._switchbot_error and not self._switchbot_now then
+        return { "SwitchBot: " .. self._switchbot_error }
+    end
+    if not self._switchbot_cfg then return nil end
+    local lines = {}
+    for _, dev in ipairs(self._switchbot_cfg.devices) do
+        local cur = self._switchbot_now
+            and self._switchbot_now[dev.id]
+        if cur then
+            local age = os.time() - cur.at
+            lines[#lines + 1] = string.format("%s %.1f℃%s%s",
+                dev.label, cur.temp,
+                cur.humidity
+                    and string.format(" 湿度%.0f%%", cur.humidity)
+                    or "",
+                age >= 1800
+                    and string.format("（約%d時間前）",
+                        math.floor(age / 3600))
+                    or "")
+        end
+    end
+    return #lines > 0 and lines or nil
+end
+
+function Frame:_paint_temperature_history(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local margin = math.floor(64 * L.scale)
+    local range = self._temp_range or 86400
+    draw_text(bb, "◀ 設定", margin, math.floor(36 * L.scale),
+        math.floor(18 * L.scale), false, T.sub)
+    draw_text_fit(bb, "気温履歴", L.w / 2, math.floor(30 * L.scale),
+        L.w - margin * 2, math.floor(34 * L.scale), true, T.fg)
+    draw_text(bb, range == 86400 and "［24時間］ 7日" or "24時間 ［7日］",
+        L.w - margin - math.floor(220 * L.scale),
+        math.floor(36 * L.scale), math.floor(18 * L.scale), true, T.fg)
+    local dir = DataStorage:getSettingsDir()
+    local cfg = self._switchbot_cfg
+        or SwitchBot.load_config(dir)
+    local entries = SwitchBot.history(dir)
+    local now = os.time()
+    local from = now - range
+    local shown = {}
+    local tmin, tmax
+    for _, e in ipairs(entries) do
+        if e.ts >= from then
+            shown[#shown + 1] = e
+            tmin = tmin and math.min(tmin, e.temp) or e.temp
+            tmax = tmax and math.max(tmax, e.temp) or e.temp
+        end
+    end
+    if tmin then
+        tmin = math.floor(tmin - 1)
+        tmax = math.ceil(tmax + 1)
+        if tmax - tmin < 4 then tmax = tmin + 4 end
+    else
+        tmin, tmax = 0, 30
+    end
+    local gx = margin + math.floor(70 * L.scale)
+    local gy = math.floor(150 * L.scale)
+    local gw = L.w - gx - margin
+    local gh = math.floor(L.content_h * 0.50)
+    for i = 0, 4 do
+        local temp = tmin + (tmax - tmin) * i / 4
+        local y = gy + gh - math.floor(gh * i / 4)
+        for x = gx, gx + gw, math.floor(16 * L.scale) do
+            bb:paintRect(x, y, 3, 2, T.line)
+        end
+        draw_text(bb, string.format("%.0f℃", temp), margin,
+            y - math.floor(12 * L.scale),
+            math.floor(15 * L.scale), false, T.sub)
+    end
+    bb:paintRect(gx, gy, 2, gh, T.faint)
+    bb:paintRect(gx, gy + gh, gw, 2, T.faint)
+    -- One polyline per device; later devices use thinner dots.
+    local by_device = {}
+    for _, e in ipairs(shown) do
+        by_device[e.device] = by_device[e.device] or {}
+        local list = by_device[e.device]
+        list[#list + 1] = e
+    end
+    local device_index = 0
+    local stats = {}
+    local labels = {}
+    if cfg then
+        for _, dev in ipairs(cfg.devices) do
+            labels[dev.id] = dev.label
+        end
+    end
+    for device, list in pairs(by_device) do
+        device_index = device_index + 1
+        local size = device_index == 1 and 3 or 2
+        local color = device_index == 1 and T.fg or T.sub
+        local prev = nil
+        local lo, hi, sum = list[1].temp, list[1].temp, 0
+        for _, e in ipairs(list) do
+            lo = math.min(lo, e.temp)
+            hi = math.max(hi, e.temp)
+            sum = sum + e.temp
+            local x = gx + math.floor(gw * (e.ts - from) / range)
+            local y = gy + gh - math.floor(
+                gh * (e.temp - tmin) / (tmax - tmin))
+            if prev and e.ts - prev.ts <= 3600 then
+                local steps = math.max(1, math.abs(x - prev.x))
+                for i = 0, steps do
+                    local t = i / steps
+                    bb:paintRect(
+                        math.floor(prev.x + (x - prev.x) * t) - 1,
+                        math.floor(prev.y + (y - prev.y) * t) - 1,
+                        size, size, color)
+                end
+            end
+            prev = { x = x, y = y, ts = e.ts }
+        end
+        stats[#stats + 1] = string.format(
+            "%s 現在%.1f℃ 最高%.1f℃ 最低%.1f℃ 平均%.1f℃",
+            labels[device] or device, list[#list].temp, hi, lo,
+            sum / #list)
+    end
+    if #shown == 0 then
+        draw_text_fit(bb,
+            "記録がまだありません（15分ごとに記録します）",
+            L.w / 2, gy + gh / 2, gw, math.floor(20 * L.scale),
+            false, T.sub)
+    end
+    local fmt = range == 86400 and "%H:%M" or "%m/%d"
+    for i = 0, 4 do
+        local ts = from + math.floor(range * i / 4)
+        draw_text_fit(bb, os.date(fmt, ts),
+            gx + math.floor(gw * i / 4),
+            gy + gh + math.floor(16 * L.scale),
+            math.floor(120 * L.scale), math.floor(15 * L.scale),
+            false, T.sub)
+    end
+    local y = gy + gh + math.floor(70 * L.scale)
+    table.sort(stats)
+    for _, line in ipairs(stats) do
+        draw_text(bb, line, margin, y, math.floor(20 * L.scale),
+            false, T.fg)
+        y = y + math.floor(46 * L.scale)
+    end
+end
+
 -- Device information for the settings screen. Everything is best-effort:
 -- values that cannot be read on this device are shown as unknown rather
 -- than guessed. Cached briefly because it shells out.
@@ -3372,13 +3575,17 @@ function Frame:_paint_settings(bb, L)
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local sl = self:_settings_layout(L)
     local page = self._settings_page or 1
-    if page ~= 4 then
+    if page ~= 4 and page ~= 5 then
         draw_text_fit(bb, string.format("設定（%d／3）", page),
             L.w / 2, math.floor(44 * L.scale),
             L.w - sl.margin * 2, math.floor(32 * L.scale), true)
     end
     if page == 4 then
         self:_paint_battery_history(bb, L)
+        return
+    end
+    if page == 5 then
+        self:_paint_temperature_history(bb, L)
         return
     end
     if page == 3 then
@@ -3520,6 +3727,18 @@ end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
+    if (self._settings_page or 1) == 5 then
+        if x > L.w - math.floor(340 * L.scale)
+            and y < math.floor(90 * L.scale) then
+            self._temp_range =
+                (self._temp_range or 86400) == 86400
+                and 7 * 86400 or 86400
+        else
+            self._settings_page = 2
+        end
+        UIManager:setDirty(self, "full")
+        return
+    end
     if (self._settings_page or 1) == 4 then
         if x > L.w - math.floor(340 * L.scale)
             and y < math.floor(90 * L.scale) then
@@ -3571,6 +3790,8 @@ function Frame:_tap_settings(x, y, L)
         local cur = st:get("home_content")
         st:set("home_content", cur == "photo" and "star"
             or cur == "star" and "solar" or "photo")
+    elseif id == "switchbot_graph" then
+        self._settings_page = 5
     elseif id == "update" then
         self:_check_update()
     elseif id == "theme" then
@@ -3608,6 +3829,10 @@ function Frame:_tap_settings(x, y, L)
         st:set("photo_interval", nxt)
     else
         st:set(id, not st:get(id))
+    end
+    if id == "switchbot" and st:get("switchbot") then
+        self._switchbot_at = nil
+        self:_switchbot_tick()
     end
     if id == "night_dim" or id == "auto_switch" then
         self:_phase5_tick()
