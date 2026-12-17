@@ -30,16 +30,17 @@ local _ = require("gettext")
 
 -- Internal modules must be required while main.lua loads: the plugin
 -- folder is only on package.path during that window.
-local Logic = require("logic")
-local Photos = require("photos")
-local Profiles = require("profiles")
-local Astronomy = require("astronomy")
-local Weather = require("weather")
-local StarData = require("stardata")
-local ISS = require("iss")
+local Logic = require("astroframe_logic")
+local Photos = require("astroframe_photos")
+local Profiles = require("astroframe_profiles")
+local Astronomy = require("astroframe_astronomy")
+local Weather = require("astroframe_weather")
+local StarData = require("astroframe_stardata")
+local ISS = require("astroframe_iss")
+local Battery = require("astroframe_battery")
 
 local Screen = Device.screen
-local VERSION = "0.22.1"
+local VERSION = "0.23.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -358,6 +359,7 @@ function Frame:init()
 
     self:_start_keep_awake()
     self:_apply_screensaver()
+    self:_battery_log_sample()
     self:_schedule_minute_tick()
     self:_schedule_photo_tick()
     self:_phase5_tick()
@@ -632,6 +634,7 @@ end
 
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
+        self:_battery_log_sample()
         if self.settings:get("ultra_low_power")
             and os.date("*t").min % 15 ~= 0 then
             self:_schedule_minute_tick()
@@ -3180,6 +3183,108 @@ function Frame:_settings_layout(L)
 end
 
 
+function Frame:_battery_log_sample()
+    local now = os.time()
+    if self._battery_sample_at and now - self._battery_sample_at < 300 then
+        return
+    end
+    self._battery_sample_at = now
+    local capacity, charging = battery_info()
+    Battery.sample(DataStorage:getSettingsDir(), capacity, charging,
+        self.settings:get("ultra_low_power"))
+end
+
+function Frame:_paint_battery_history(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local margin = math.floor(64 * L.scale)
+    local range = self._battery_range or 86400
+    draw_text(bb, "◀ 設定", margin, math.floor(36 * L.scale),
+        math.floor(18 * L.scale), false, T.sub)
+    draw_text_fit(bb, "電池履歴", L.w / 2, math.floor(30 * L.scale),
+        L.w - margin * 2, math.floor(34 * L.scale), true, T.fg)
+    draw_text(bb, range == 86400 and "［24時間］ 7日" or "24時間 ［7日］",
+        L.w - margin - math.floor(220 * L.scale),
+        math.floor(36 * L.scale), math.floor(18 * L.scale), true, T.fg)
+    local entries = Battery.history(DataStorage:getSettingsDir())
+    local now = os.time()
+    local from = now - range
+    local shown = {}
+    for _, e in ipairs(entries) do
+        if e.ts >= from then shown[#shown + 1] = e end
+    end
+    local gx = margin + math.floor(70 * L.scale)
+    local gy = math.floor(150 * L.scale)
+    local gw = L.w - gx - margin
+    local gh = math.floor(L.content_h * 0.50)
+    for _, pct in ipairs({ 0, 25, 50, 75, 100 }) do
+        local y = gy + gh - math.floor(gh * pct / 100)
+        for x = gx, gx + gw, math.floor(16 * L.scale) do
+            bb:paintRect(x, y, 3, 2, T.line)
+        end
+        draw_text(bb, pct .. "%", margin, y - math.floor(12 * L.scale),
+            math.floor(15 * L.scale), false, T.sub)
+    end
+    bb:paintRect(gx, gy, 2, gh, T.faint)
+    bb:paintRect(gx, gy + gh, gw, 2, T.faint)
+    local prev = nil
+    for _, e in ipairs(shown) do
+        local x = gx + math.floor(gw * (e.ts - from) / range)
+        local y = gy + gh - math.floor(gh * e.cap / 100)
+        if prev and e.ts - prev.ts <= 3600 then
+            local steps = math.max(1, math.abs(x - prev.x))
+            for i = 0, steps do
+                local t = i / steps
+                bb:paintRect(math.floor(prev.x + (x - prev.x) * t) - 1,
+                    math.floor(prev.y + (y - prev.y) * t) - 1,
+                    3, 3, e.charging and T.faint or T.fg)
+            end
+        end
+        prev = { x = x, y = y, ts = e.ts }
+    end
+    if #shown == 0 then
+        draw_text_fit(bb, "記録がまだありません（5分ごとに記録します）",
+            L.w / 2, gy + gh / 2, gw, math.floor(20 * L.scale),
+            false, T.sub)
+    end
+    local fmt = range == 86400 and "%H:%M" or "%m/%d"
+    for i = 0, 4 do
+        local ts = from + math.floor(range * i / 4)
+        draw_text_fit(bb, os.date(fmt, ts),
+            gx + math.floor(gw * i / 4),
+            gy + gh + math.floor(16 * L.scale),
+            math.floor(120 * L.scale), math.floor(15 * L.scale),
+            false, T.sub)
+    end
+    local capacity = battery_info()
+    local function rate_line(label, pred)
+        local rate = Battery.discharge_rate(entries, pred)
+        return label .. " " .. (rate
+            and string.format("%.2f %%/時（1日で約%.0f%%）",
+                rate, rate * 24)
+            or "計測中（30分以上の記録が必要）")
+    end
+    local lines = {
+        string.format("現在 %s%%　記録 %d件（%s）",
+            capacity and tostring(capacity) or "?",
+            #entries,
+            #entries > 0
+                and os.date("%m/%d %H:%M", entries[1].ts) .. " から"
+                or "なし"),
+        rate_line("放電速度（全体）", function() return true end),
+        rate_line("放電速度（超省電力中）",
+            function(e) return e.ultra end),
+        rate_line("放電速度（通常時）",
+            function(e) return not e.ultra end),
+    }
+    local y = gy + gh + math.floor(70 * L.scale)
+    for _, line in ipairs(lines) do
+        draw_text(bb, line, margin, y, math.floor(20 * L.scale),
+            false, T.fg)
+        y = y + math.floor(46 * L.scale)
+    end
+end
+
 -- Device information for the settings screen. Everything is best-effort:
 -- values that cannot be read on this device are shown as unknown rather
 -- than guessed. Cached briefly because it shells out.
@@ -3269,9 +3374,15 @@ function Frame:_paint_settings(bb, L)
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
     local sl = self:_settings_layout(L)
     local page = self._settings_page or 1
-    draw_text_fit(bb, string.format("設定（%d／3）", page),
-        L.w / 2, math.floor(44 * L.scale),
-        L.w - sl.margin * 2, math.floor(32 * L.scale), true)
+    if page ~= 4 then
+        draw_text_fit(bb, string.format("設定（%d／3）", page),
+            L.w / 2, math.floor(44 * L.scale),
+            L.w - sl.margin * 2, math.floor(32 * L.scale), true)
+    end
+    if page == 4 then
+        self:_paint_battery_history(bb, L)
+        return
+    end
     if page == 3 then
         self:_paint_help(bb, L, sl)
         return
@@ -3313,8 +3424,15 @@ function Frame:_paint_settings(bb, L)
         math.floor(22 * L.scale), true)
     y = y + d.h + math.floor(20 * L.scale)
     for _, line in ipairs(self:_device_info()) do
-        draw_text(bb, line.label, ix, y, math.floor(15 * L.scale),
-            false, T.sub)
+        if line.label == "電池" then
+            self._battery_line_rect = {
+                x = ix, y = y - math.floor(8 * L.scale),
+                w = iw, h = math.floor(52 * L.scale),
+            }
+        end
+        draw_text(bb, line.label == "電池" and "電池 ›" or line.label,
+            ix, y, math.floor(15 * L.scale),
+            false, line.label == "電池" and T.fg or T.sub)
         local vw = text_width(line.value, math.floor(15 * L.scale), false)
         if vw.w > iw * 0.62 then
             draw_text_fit(bb, line.value, ix + iw - iw * 0.31, y,
@@ -3404,6 +3522,25 @@ end
 
 function Frame:_tap_settings(x, y, L)
     local sl = self:_settings_layout(L)
+    if (self._settings_page or 1) == 4 then
+        if x > L.w - math.floor(340 * L.scale)
+            and y < math.floor(90 * L.scale) then
+            self._battery_range =
+                (self._battery_range or 86400) == 86400
+                and 7 * 86400 or 86400
+        else
+            self._settings_page = 1
+        end
+        UIManager:setDirty(self, "full")
+        return
+    end
+    local br = self._battery_line_rect
+    if br and x >= br.x and x < br.x + br.w
+        and y >= br.y and y < br.y + br.h then
+        self._settings_page = 4
+        UIManager:setDirty(self, "full")
+        return
+    end
     local page = self._settings_page or 1
     local nav_y = page == 3
         and (L.content_h - math.floor(84 * L.scale))

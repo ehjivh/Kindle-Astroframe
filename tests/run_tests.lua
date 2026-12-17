@@ -4,10 +4,10 @@
 
 package.path = "astroframe.koplugin/?.lua;" .. package.path
 
-local Logic = require("logic")
-local Profiles = require("profiles")
-local Astronomy = require("astronomy")
-local Weather = require("weather")
+local Logic = require("astroframe_logic")
+local Profiles = require("astroframe_profiles")
+local Astronomy = require("astroframe_astronomy")
+local Weather = require("astroframe_weather")
 
 local failures = 0
 local function check(name, cond)
