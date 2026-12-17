@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.22.0"
+local VERSION = "0.22.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -2354,11 +2354,14 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         end
     end
 
-    -- Azimuth spokes every 30 degrees, same weight as altitude rings.
+    -- Azimuth spokes every 30 degrees, dotted like the altitude rings.
     for az = 0, 330, 30 do
         local a = math.rad(az)
-        line(cx, cy, cx - radius * math.sin(a),
-            cy - radius * math.cos(a), T.line)
+        local step = math.max(8, math.floor(14 * L.scale))
+        for r = step, radius, step do
+            bb:paintRect(math.floor(cx - r * math.sin(a)) - 1,
+                math.floor(cy - r * math.cos(a)) - 1, 3, 3, T.line)
+        end
     end
     circle(math.floor(radius * 2 / 3), T.line)
     circle(math.floor(radius / 3), T.line)
