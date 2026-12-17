@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.20.4"
+local VERSION = "0.21.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -49,7 +49,7 @@ local DEFAULTS = {
     power_mode = "mains", -- "mains" (keep awake) or "battery" (allow sleep)
     rotation = "clockwise", -- landscape direction: "clockwise" or "counter"
     autostart = false,
-    theme = "dark", -- "dark" or "light"
+    theme = "dark", -- "dark", "light" or "auto" (sunrise/sunset)
     home_content = "photo", -- "photo", "star" or "solar"
     auto_switch = true, -- time-of-day default screen (SPEC 4.7)
     night_dim = true, -- dim the frontlight 23:00-06:00
@@ -143,6 +143,12 @@ local GRAY = Blitbuffer.COLOR_GRAY or Blitbuffer.COLOR_DARK_GRAY
     or Blitbuffer.COLOR_BLACK
 local LIGHT_GRAY = Blitbuffer.COLOR_LIGHT_GRAY or GRAY
 local DARK_GRAY = Blitbuffer.COLOR_DARK_GRAY or GRAY
+-- A step darker than DARK_GRAY for light-theme secondary text.
+local DARKER_GRAY = DARK_GRAY
+if Blitbuffer.Color8 then
+    local ok, c = pcall(Blitbuffer.Color8, 0x55)
+    if ok and c then DARKER_GRAY = c end
+end
 
 -- Draw text shrunk until it fits max_w. Font sizes are points and the
 -- panel renders them roughly 1.7x larger in pixels, so nominal sizes
@@ -310,10 +316,17 @@ end
 -- this, so dark/light switching is uniform.
 function Frame:_theme()
     local palette
-    if self.settings:get("theme") == "light" then
+    local mode = self.settings:get("theme")
+    if mode == "auto" then
+        local profile = self:_profile()
+        local alt = Astronomy.sun_altitude_fn(profile.lat, profile.lon)(
+            Astronomy.jd_from_unix(os.time()))
+        mode = alt > 0 and "light" or "dark"
+    end
+    if mode == "light" then
         palette = {
             bg = Blitbuffer.COLOR_WHITE, fg = Blitbuffer.COLOR_BLACK,
-            sub = DARK_GRAY, faint = GRAY, line = LIGHT_GRAY,
+            sub = DARKER_GRAY, faint = DARK_GRAY, line = GRAY,
             moon_lit = LIGHT_GRAY,
         }
     else
@@ -1128,6 +1141,14 @@ function Frame:_paint_home(bb, L)
         y = y + d.h + math.floor(18 * L.scale)
         draw_text_fit(bb, text, cx, y, max_w,
             math.floor(18 * L.scale), true, T.fg)
+        local fetched = weather.forecast_fetched_at
+        if fetched and os.time() - fetched >= 7200 then
+            local hours = math.floor((os.time() - fetched) / 3600)
+            y = y + math.floor(36 * L.scale)
+            draw_text_fit(bb,
+                string.format("天気データは約%d時間前", hours),
+                cx, y, max_w, math.floor(13 * L.scale), false, T.sub)
+        end
         if weather.warnings and #weather.warnings > 0 then
             local names = {}
             for _, warning in ipairs(weather.warnings) do
@@ -2140,8 +2161,13 @@ function Frame:_paint_weather(bb, L)
     local note = string.format("出典：気象庁（%s発表）",
         (forecast.report or ""):sub(1, 16):gsub("T", " "))
     if fetched then
+        local age = os.time() - fetched
         note = note .. string.format("　取得 %s%s",
-            os.date("%H:%M", fetched), weather.stale and "（前回値）" or "")
+            os.date("%H:%M", fetched),
+            age >= 7200
+                and string.format("（約%d時間前のデータ）",
+                    math.floor(age / 3600))
+                or (weather.stale and "（前回値）" or ""))
     end
     draw_text_fit(bb, note, L.w / 2, L.content_h - math.floor(44 * L.scale),
         L.w - margin * 2, math.floor(15 * L.scale), false, T.sub)
@@ -2966,7 +2992,9 @@ function Frame:_settings_rows(page)
               or st:get("home_content") == "solar" and "太陽系"
               or "写真" },
         { id = "theme", label = "表示モード",
-          value = st:get("theme") == "light" and "ライト" or "ダーク" },
+          value = st:get("theme") == "light" and "ライト"
+              or st:get("theme") == "auto" and "自動（日の出／日没）"
+              or "ダーク" },
         { id = "power_mode", label = "電源モード",
           value = st:get("power_mode") == "mains"
               and "常時給電" or "電池" },
@@ -3275,8 +3303,9 @@ function Frame:_tap_settings(x, y, L)
     elseif id == "update" then
         self:_check_update()
     elseif id == "theme" then
-        st:set("theme",
-            st:get("theme") == "light" and "dark" or "light")
+        local cur = st:get("theme")
+        st:set("theme", cur == "dark" and "light"
+            or cur == "light" and "auto" or "dark")
     elseif id == "power_mode" then
         local mode = st:get("power_mode") == "mains"
             and "battery" or "mains"
