@@ -1240,7 +1240,7 @@ function Frame:_paint_home(bb, L)
         end
     end
 
-    local sb_lines = self:_switchbot_lines()
+    local sb_lines = self:_switchbot_lines(true)
     if sb_lines then
         for _, line in ipairs(sb_lines) do
             y = y + math.floor(40 * L.scale)
@@ -3158,6 +3158,8 @@ function Frame:_settings_rows(page)
               value = onoff(st:get("switchbot")) },
             { id = "switchbot_graph", label = "気温履歴グラフ",
               value = "開く ›" },
+            { id = "switchbot_home", label = "ホームに表示する気温",
+              value = self:_switchbot_home_label() },
         }
     end
     return {
@@ -3341,14 +3343,33 @@ function Frame:_switchbot_tick()
     end
 end
 
-function Frame:_switchbot_lines()
+function Frame:_switchbot_home_label()
+    local cfg = self._switchbot_cfg
+    if not cfg then
+        cfg = SwitchBot.load_config(DataStorage:getSettingsDir())
+        self._switchbot_cfg = cfg
+    end
+    if not cfg then return "未設定" end
+    local id = self.settings:get("switchbot_home_id")
+    for _, dev in ipairs(cfg.devices) do
+        if dev.id == id then return dev.label end
+    end
+    return cfg.devices[1].label
+end
+
+function Frame:_switchbot_lines(home_only)
     if not self.settings:get("switchbot") then return nil end
     if self._switchbot_error and not self._switchbot_now then
         return { "SwitchBot: " .. self._switchbot_error }
     end
     if not self._switchbot_cfg then return nil end
     local lines = {}
+    local home_id = self.settings:get("switchbot_home_id")
+        or self._switchbot_cfg.devices[1].id
     for _, dev in ipairs(self._switchbot_cfg.devices) do
+        if home_only and dev.id ~= home_id then
+            -- Home shows a single selected meter.
+        else
         local cur = self._switchbot_now
             and self._switchbot_now[dev.id]
         if cur then
@@ -3362,6 +3383,7 @@ function Frame:_switchbot_lines()
                     and string.format("（約%d時間前）",
                         math.floor(age / 3600))
                     or "")
+        end
         end
     end
     return #lines > 0 and lines or nil
@@ -3792,6 +3814,21 @@ function Frame:_tap_settings(x, y, L)
             or cur == "star" and "solar" or "photo")
     elseif id == "switchbot_graph" then
         self._settings_page = 5
+    elseif id == "switchbot_home" then
+        local cfg = self._switchbot_cfg
+            or SwitchBot.load_config(DataStorage:getSettingsDir())
+        if cfg then
+            self._switchbot_cfg = cfg
+            local cur = st:get("switchbot_home_id")
+            local nxt = cfg.devices[1].id
+            for i, dev in ipairs(cfg.devices) do
+                if dev.id == cur then
+                    nxt = cfg.devices[i % #cfg.devices + 1].id
+                    break
+                end
+            end
+            st:set("switchbot_home_id", nxt)
+        end
     elseif id == "update" then
         self:_check_update()
     elseif id == "theme" then
