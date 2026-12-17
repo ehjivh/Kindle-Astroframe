@@ -39,7 +39,7 @@ local StarData = require("stardata")
 local ISS = require("iss")
 
 local Screen = Device.screen
-local VERSION = "0.21.0"
+local VERSION = "0.21.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -179,6 +179,20 @@ local function text_width(text, size, bold)
     local dimen = w:getSize()
     if w.free then w:free() end
     return dimen
+end
+
+local function shell_output(cmd)
+    local ok, out = pcall(function()
+        local pipe = io.popen(cmd .. " 2>/dev/null")
+        if not pipe then return nil end
+        local text = pipe:read("*a")
+        pipe:close()
+        return text
+    end)
+    if not ok or not out then return nil end
+    out = out:gsub("%s+$", "")
+    if out == "" then return nil end
+    return out
 end
 
 local function battery_info()
@@ -1160,14 +1174,34 @@ function Frame:_paint_home(bb, L)
         end
     end
 
-    -- Footer of the panel: battery icon (plus a low-battery warning
-    -- in battery mode, SPEC 7).
-    local capacity = battery_info()
+    -- Footer of the panel: anomaly notices above the battery icon.
+    local capacity, charging = battery_info()
+    local notices = {}
     if self.settings:get("power_mode") == "battery"
         and capacity and capacity < 20 then
-        draw_text_fit(bb, "電池残量が低下しています", cx,
-            L.content_h - math.floor(104 * L.scale), max_w,
-            math.floor(16 * L.scale), true, T.fg)
+        notices[#notices + 1] = "電池残量が低下しています"
+    end
+    if self.settings:get("power_mode") == "mains"
+        and capacity and capacity < 95 and not charging then
+        notices[#notices + 1] = "給電されていません"
+    end
+    local now_ts = os.time()
+    if not self._wifi_check_at or now_ts - self._wifi_check_at >= 60 then
+        self._wifi_check_at = now_ts
+        local ip_out = shell_output("ip -4 addr show") or ""
+        self._wifi_ok = ip_out:match("inet (%d+%.%d+%.%d+%.%d+)")
+            ~= nil and not ip_out:match("inet 127%.0%.0%.1")
+            or ip_out:match("inet (%d+%.%d+%.%d+%.%d+)") ~= "127.0.0.1"
+    end
+    if not self._wifi_ok then
+        notices[#notices + 1] = "Wi-Fi未接続"
+    end
+    local ny = L.content_h - math.floor(104 * L.scale)
+        - (#notices - 1) * math.floor(36 * L.scale)
+    for _, notice in ipairs(notices) do
+        draw_text_fit(bb, notice, cx, ny, max_w,
+            math.floor(15 * L.scale), true, T.fg)
+        ny = ny + math.floor(36 * L.scale)
     end
     paint_battery(bb, cx, L.content_h - math.floor(52 * L.scale),
         L.scale, T.sub)
@@ -3030,19 +3064,6 @@ function Frame:_settings_layout(L)
     }
 end
 
-local function shell_output(cmd)
-    local ok, out = pcall(function()
-        local pipe = io.popen(cmd .. " 2>/dev/null")
-        if not pipe then return nil end
-        local text = pipe:read("*a")
-        pipe:close()
-        return text
-    end)
-    if not ok or not out then return nil end
-    out = out:gsub("%s+$", "")
-    if out == "" then return nil end
-    return out
-end
 
 -- Device information for the settings screen. Everything is best-effort:
 -- values that cannot be read on this device are shown as unknown rather
