@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.29.0"
+local VERSION = "0.30.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -421,8 +421,17 @@ end
 -- _stop_keep_awake, which runs on close and on widget teardown.
 --------------------------------------------------------------------------
 
+-- Effective power mode: "auto" follows the charger (charging =
+-- mains/keep awake, unplugged = battery/allow sleep).
+function Frame:_power_mode()
+    local mode = self.settings:get("power_mode")
+    if mode ~= "auto" then return mode end
+    local _, charging = battery_info()
+    return charging and "mains" or "battery"
+end
+
 function Frame:_start_keep_awake()
-    if self.settings:get("power_mode") ~= "mains"
+    if self:_power_mode() ~= "mains"
         and not self.settings:get("ultra_low_power") then
         return
     end
@@ -461,7 +470,7 @@ end
 function Frame:_apply_screensaver()
     if not G_reader_settings then return end
     local sleep_allowed = not self.settings:get("ultra_low_power")
-        and self.settings:get("power_mode") == "battery"
+        and self:_power_mode() == "battery"
     if sleep_allowed then
         if self._prev_screensaver_type == nil then
             self._prev_screensaver_type =
@@ -622,7 +631,7 @@ end
 -- stable on the PW3 is a device-verification item (SPEC 7).
 function Frame:_schedule_rtc_wake()
     self:_cancel_rtc_wake()
-    if self.settings:get("power_mode") ~= "battery"
+    if self:_power_mode() ~= "battery"
         or self.settings:get("ultra_low_power")
         or not Device.wakeup_mgr then
         return
@@ -669,6 +678,19 @@ function Frame:_schedule_minute_tick()
         self._wifi_check_at = os.time()
         if not self._wifi_ok then
             self:_wifi_reconnect(false)
+        end
+        if self.settings:get("power_mode") == "auto" then
+            local _, charging = battery_info()
+            if charging ~= self._last_charging then
+                self._last_charging = charging
+                if charging or self.settings:get("ultra_low_power") then
+                    self:_start_keep_awake()
+                else
+                    self:_stop_keep_awake()
+                end
+                self:_schedule_rtc_wake()
+                self:_apply_screensaver()
+            end
         end
         if not self.settings:get("ultra_low_power") then
             self:_switchbot_tick()
@@ -1327,11 +1349,11 @@ function Frame:_paint_home(bb, L)
     -- Footer of the panel: anomaly notices above the battery icon.
     local capacity, charging = battery_info()
     local notices = {}
-    if self.settings:get("power_mode") == "battery"
+    if self:_power_mode() == "battery"
         and capacity and capacity < 20 then
         notices[#notices + 1] = paint_icon_battery_low
     end
-    if self.settings:get("power_mode") == "mains"
+    if self:_power_mode() == "mains"
         and capacity and capacity < 95 and not charging then
         notices[#notices + 1] = paint_icon_no_power
     end
@@ -3389,8 +3411,9 @@ function Frame:_settings_rows(page)
               or st:get("theme") == "auto" and "自動（日の出／日没）"
               or "ダーク" },
         { id = "power_mode", label = "電源モード",
-          value = st:get("power_mode") == "mains"
-              and "常時給電" or "電池" },
+          value = st:get("power_mode") == "mains" and "常時給電"
+              or st:get("power_mode") == "auto"
+              and "自動（充電で切替）" or "電池" },
         { id = "rotation", label = "横置きの向き",
           value = st:get("rotation") == "clockwise"
               and "時計回り" or "反時計回り" },
@@ -4130,10 +4153,12 @@ function Frame:_tap_settings(x, y, L)
         st:set("theme", cur == "dark" and "light"
             or cur == "light" and "auto" or "dark")
     elseif id == "power_mode" then
-        local mode = st:get("power_mode") == "mains"
-            and "battery" or "mains"
+        local cur = st:get("power_mode")
+        local mode = cur == "mains" and "battery"
+            or cur == "battery" and "auto" or "mains"
         st:set("power_mode", mode)
-        if mode == "mains" or st:get("ultra_low_power") then
+        if self:_power_mode() == "mains"
+            or st:get("ultra_low_power") then
             self:_start_keep_awake()
         else
             self:_stop_keep_awake()
@@ -4346,7 +4371,7 @@ function AstroFrame:_info_text()
         "",
         "画面: " .. Screen:getWidth() .. "x" .. Screen:getHeight(),
         "地点: " .. Profiles.get(self.settings:get("profile_id")).label,
-        "電源モード: " .. (self.settings:get("power_mode") == "mains"
+        "電源モード: " .. (self:_power_mode() == "mains"
             and "常時給電（スリープ抑止）" or "電池（スリープ許可）"),
         "写真フォルダ: " .. dir,
         "写真: " .. count .. "枚",
