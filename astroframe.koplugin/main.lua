@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.34.0"
+local VERSION = "0.34.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -363,7 +363,7 @@ function Frame:init()
         },
     })
 
-    self:_start_keep_awake()
+    self:_sync_keep_awake()
     self:_apply_screensaver()
     self:_battery_log_sample()
     self:_schedule_minute_tick()
@@ -437,10 +437,20 @@ function Frame:_framework_running()
     if self._framework_running_cache ~= nil then
         return self._framework_running_cache
     end
-    local out = shell_output("ps aux 2>/dev/null | grep -c '[c]vm'")
-        or shell_output("ps 2>/dev/null | grep -c '[c]vm'")
-    local n = tonumber(out)
-    self._framework_running_cache = not (n and n == 0)
+    -- Do not pipe through grep -c: if "ps aux" is unsupported it
+    -- fails with no output and grep would still print 0, which
+    -- would look exactly like "cvm is absent". Read the process
+    -- list itself, fall back to plain ps, and treat a failed
+    -- listing as "framework running" (the safe side: keep the
+    -- dashboard awake rather than risk the lock screen).
+    local out = shell_output("ps aux 2>/dev/null")
+        or shell_output("ps 2>/dev/null")
+    if not out then
+        self._framework_running_cache = true
+    else
+        self._framework_running_cache =
+            out:find("cvm", 1, true) ~= nil
+    end
     return self._framework_running_cache
 end
 
@@ -506,6 +516,11 @@ end
 
 function Frame:_stop_keep_awake()
     if not self._keep_awake then
+        -- Still clear preventScreenSaver: a previous run may have
+        -- left it set (e.g. ultra was already ON at frame open).
+        if Device:isKindle() then
+            os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+        end
         return
     end
     self._keep_awake = false
@@ -513,6 +528,20 @@ function Frame:_stop_keep_awake()
     PluginShare.keepalive = self._prev_keepalive
     if Device:isKindle() then
         os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+    end
+end
+
+-- Single decision point for sleep suppression. Ultra low power
+-- with no framework is the only state that may really sleep;
+-- every other state keeps the dashboard awake. All entry points
+-- (frame open, power-mode toggle, ultra toggle, charger change
+-- in auto mode) go through here, so a persisted ultra ON is
+-- honoured on restart instead of being overridden at open.
+function Frame:_sync_keep_awake()
+    if self:_ultra_can_sleep() then
+        self:_stop_keep_awake()
+    else
+        self:_start_keep_awake()
     end
 end
 
@@ -665,6 +694,7 @@ function Frame:_schedule_rtc_wake()
         if self.closed then
             return
         end
+        self:_battery_log_sample()
         self:_phase5_tick()
         UIManager:setDirty(self, "full")
         self:_schedule_rtc_wake()
@@ -706,7 +736,7 @@ function Frame:_schedule_minute_tick()
             local _, charging = battery_info()
             if charging ~= self._last_charging then
                 self._last_charging = charging
-                self:_start_keep_awake()
+                self:_sync_keep_awake()
                 self:_schedule_rtc_wake()
                 self:_apply_screensaver()
             end
@@ -4201,7 +4231,7 @@ function Frame:_tap_settings(x, y, L)
         local mode = cur == "mains" and "battery"
             or cur == "battery" and "auto" or "mains"
         st:set("power_mode", mode)
-        self:_start_keep_awake()
+        self:_sync_keep_awake()
         self:_schedule_rtc_wake()
         self:_apply_screensaver()
     elseif id == "rotation" then
@@ -4236,20 +4266,13 @@ function Frame:_tap_settings(x, y, L)
         self:_phase5_tick()
     end
     if id == "ultra_low_power" then
-        if st:get("ultra_low_power") then
-            if self:_ultra_can_sleep() then
-                -- No-framework start: cvm is absent, so real suspend
-                -- keeps the dashboard on the e-ink panel and the RTC
-                -- wakes us every 15 minutes to redraw.
-                self:_stop_keep_awake()
-            else
-                -- Framework running: sleep would replace the
-                -- dashboard with the Kindle lock screen, so keep the
-                -- screen up with 15-minute updates instead.
-                self:_start_keep_awake()
-            end
-        else
-            self:_start_keep_awake()
+        -- No-framework start: cvm is absent, so real suspend keeps
+        -- the dashboard on the e-ink panel and the RTC wakes us
+        -- every 15 minutes to redraw. Framework running: sleep
+        -- would replace the dashboard with the Kindle lock screen,
+        -- so keep the screen up with 15-minute updates instead.
+        self:_sync_keep_awake()
+        if not st:get("ultra_low_power") then
             self:_restore_frontlight()
         end
         self:_apply_night_dim()
@@ -4414,8 +4437,10 @@ function AstroFrame:_info_text()
         "",
         "画面: " .. Screen:getWidth() .. "x" .. Screen:getHeight(),
         "地点: " .. Profiles.get(self.settings:get("profile_id")).label,
-        "電源モード: " .. (self:_power_mode() == "mains"
-            and "常時給電（スリープ抑止）" or "電池（スリープ許可）"),
+        "電源モード: " .. ({ mains = "常時給電", battery = "電池",
+            auto = "自動（充電で切替）" })[self.settings:get("power_mode")]
+            .. (self.settings:get("ultra_low_power")
+                and "＋超省電力" or ""),
         "写真フォルダ: " .. dir,
         "写真: " .. count .. "枚",
         "",

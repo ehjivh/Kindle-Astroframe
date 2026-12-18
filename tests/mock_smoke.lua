@@ -202,6 +202,23 @@ check("keepalive set", plugin_share.keepalive == true)
 check("pause_auto_suspend set", plugin_share.pause_auto_suspend == true)
 check("lipc preventScreenSaver on",
     executed[#executed] == "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+-- Ultra low power + no framework: sleep suppression must lift
+-- through the same sync used at frame open (persisted ultra ON
+-- after a restart), and return when the framework is present.
+plugin.settings:set("ultra_low_power", true)
+frame._framework_running_cache = false
+frame:_sync_keep_awake()
+check("ultra no-framework lifts keep-awake",
+    executed[#executed] == "lipc-set-prop com.lab126.powerd preventScreenSaver 0"
+    and plugin_share.keepalive ~= true)
+frame._framework_running_cache = true
+frame:_sync_keep_awake()
+check("ultra with framework keeps awake",
+    executed[#executed] == "lipc-set-prop com.lab126.powerd preventScreenSaver 1"
+    and plugin_share.keepalive == true)
+plugin.settings:set("ultra_low_power", false)
+frame._framework_running_cache = nil
+
 check("photos scanned (3 images)", frame.playlist:count() == 3)
 check("current photo chosen", frame.current_photo ~= nil)
 
@@ -223,7 +240,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.34.0")
+    info[1].label == "astroframe" and info[1].value == "v0.34.1")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
