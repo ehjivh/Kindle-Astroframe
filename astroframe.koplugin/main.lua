@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.31.0"
+local VERSION = "0.32.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -4128,15 +4128,19 @@ function Frame:_tap_settings(x, y, L)
         st:set("home_content", cur == "photo" and "star"
             or cur == "star" and "solar" or "photo")
     elseif id == "brightness" then
+        -- Left half of the row dims, right half brightens.
         local choices = { 0, 2, 5, 8, 12, 16, 20, 24 }
         local cur = st:get("brightness") or 12
-        local nxt = choices[1]
+        local idx = 5
         for i, v in ipairs(choices) do
-            if v == cur then
-                nxt = choices[i % #choices + 1]
-                break
-            end
+            if v == cur then idx = i break end
         end
+        if x < sl.margin + sl.row_w / 2 then
+            idx = math.max(1, idx - 1)
+        else
+            idx = math.min(#choices, idx + 1)
+        end
+        local nxt = choices[idx]
         st:set("brightness", nxt)
         self._saved_intensity = nxt
         if not st:get("ultra_low_power") then
