@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.33.0"
+local VERSION = "0.34.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -430,6 +430,26 @@ function Frame:_power_mode()
     return charging and "mains" or "battery"
 end
 
+-- Is the Kindle framework (cvm) running? When KOReader was started
+-- with "no framework", cvm is absent, so nothing overwrites the
+-- e-ink screen on suspend and ultra low power may really sleep.
+function Frame:_framework_running()
+    if self._framework_running_cache ~= nil then
+        return self._framework_running_cache
+    end
+    local out = shell_output("ps aux 2>/dev/null | grep -c '[c]vm'")
+        or shell_output("ps 2>/dev/null | grep -c '[c]vm'")
+    local n = tonumber(out)
+    self._framework_running_cache = not (n and n == 0)
+    return self._framework_running_cache
+end
+
+function Frame:_ultra_can_sleep()
+    return self.settings:get("ultra_low_power")
+        and Device:isKindle()
+        and not self:_framework_running()
+end
+
 function Frame:_start_keep_awake()
     if self._keep_awake then return end
     -- Sleep is suppressed in every power mode, battery included:
@@ -469,7 +489,7 @@ end
 
 function Frame:_apply_screensaver()
     if not G_reader_settings then return end
-    local sleep_allowed = false -- sleep is always suppressed
+    local sleep_allowed = self:_ultra_can_sleep()
     if sleep_allowed then
         if self._prev_screensaver_type == nil then
             self._prev_screensaver_type =
@@ -630,13 +650,17 @@ end
 -- stable on the PW3 is a device-verification item (SPEC 7).
 function Frame:_schedule_rtc_wake()
     self:_cancel_rtc_wake()
-    if self:_power_mode() ~= "battery"
-        or self.settings:get("ultra_low_power")
-        or not Device.wakeup_mgr then
+    if not Device.wakeup_mgr then return end
+    local interval
+    if self:_ultra_can_sleep() then
+        interval = 900
+    elseif self:_power_mode() == "battery"
+        and not self.settings:get("ultra_low_power") then
+        local capacity = battery_info()
+        interval = (capacity and capacity < 20) and 3600 or 1200
+    else
         return
     end
-    local capacity = battery_info()
-    local interval = (capacity and capacity < 20) and 3600 or 1200
     self._rtc_callback = function()
         if self.closed then
             return
@@ -1020,6 +1044,12 @@ function Frame:onCloseWidget()
         self:_set_screensaver_type(prev or nil)
     end
     self:_free_photo_widget()
+end
+
+function Frame:onSuspend()
+    -- Make sure the newest dashboard frame is on the panel before
+    -- the CPU suspends (matters for the no-framework ultra path).
+    UIManager:setDirty(self, "full")
 end
 
 function Frame:onResume()
@@ -4207,10 +4237,17 @@ function Frame:_tap_settings(x, y, L)
     end
     if id == "ultra_low_power" then
         if st:get("ultra_low_power") then
-            -- Ultra low power keeps the screen up (dimmed, 15-min
-            -- updates); it must not allow sleep, or the Kindle
-            -- screensaver replaces the dashboard.
-            self:_start_keep_awake()
+            if self:_ultra_can_sleep() then
+                -- No-framework start: cvm is absent, so real suspend
+                -- keeps the dashboard on the e-ink panel and the RTC
+                -- wakes us every 15 minutes to redraw.
+                self:_stop_keep_awake()
+            else
+                -- Framework running: sleep would replace the
+                -- dashboard with the Kindle lock screen, so keep the
+                -- screen up with 15-minute updates instead.
+                self:_start_keep_awake()
+            end
         else
             self:_start_keep_awake()
             self:_restore_frontlight()
