@@ -41,7 +41,7 @@ local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.25.1"
+local VERSION = "0.25.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -531,12 +531,21 @@ function Frame:_apply_night_dim()
         end)
         return ok2 and v or nil
     end
-    if self.settings:get("ultra_low_power")
-        or (night and self.settings:get("night_dim")) then
+    -- Ultra-low-power turns the frontlight fully off; night
+    -- dimming only lowers it to 2.
+    local target = nil
+    if self.settings:get("ultra_low_power") then
+        target = 0
+    elseif night and self.settings:get("night_dim") then
+        target = 2
+    end
+    if target ~= nil then
         local cur = intensity()
-        if cur and cur > 2 and self._saved_intensity == nil then
-            self._saved_intensity = cur
-            pcall(function() powerd:setIntensity(2) end)
+        if cur and cur > target then
+            if self._saved_intensity == nil then
+                self._saved_intensity = cur
+            end
+            pcall(function() powerd:setIntensity(target) end)
         end
     elseif self._saved_intensity ~= nil then
         local saved = self._saved_intensity
