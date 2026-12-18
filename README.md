@@ -2,7 +2,7 @@
 
 Jailbreak済みKindle Paperwhite（第7世代／PW3）を、横置きのフォトフレーム兼天文・天気ダッシュボードとして使うKOReaderプラグイン `astroframe.koplugin` である。表示内容の生成はすべて端末内で行い、外部から取得するのは気象庁の天気・警報データ、ISSの軌道要素（CelesTrak）、アップデート確認時のGitHubリリース情報と、設定でONにしたときだけ取得するSwitchBot温湿度計の気温・湿度だけである。最新版はv0.25.2である。
 
-仕様は [SPEC.md](SPEC.md)、導入手順は [docs/INSTALL.md](docs/INSTALL.md)、アップデート手順は [docs/UPDATE.md](docs/UPDATE.md)、作業記録は [docs/WORK_LOG.md](docs/WORK_LOG.md) にある。出典とライセンスは [NOTICE.md](NOTICE.md) を参照。
+仕様は [SPEC.md](SPEC.md)、導入手順は [docs/INSTALL.md](docs/INSTALL.md)、アップデート手順は [docs/UPDATE.md](docs/UPDATE.md)、専用機化（キオスク化）の手順メモは [docs/KIOSK.md](docs/KIOSK.md)、作業記録は [docs/WORK_LOG.md](docs/WORK_LOG.md) にある。出典とライセンスは [NOTICE.md](NOTICE.md) を参照。
 
 ## 画面
 
