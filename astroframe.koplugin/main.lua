@@ -39,9 +39,10 @@ local StarData = require("astroframe_stardata")
 local ISS = require("astroframe_iss")
 local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
+local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.26.0"
+local VERSION = "0.27.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -57,6 +58,9 @@ local DEFAULTS = {
     night_dim = true, -- dim the frontlight 23:00-06:00
     ultra_low_power = false, -- 15-min updates, dim light, sleep allowed
     clock_analog = false,
+    gcal = false,
+    gcal_recurring = true,
+    gcal_dots = true,
     switchbot = false, -- SwitchBot meter temperature (opt-in)
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
@@ -668,6 +672,7 @@ function Frame:_schedule_minute_tick()
         end
         if not self.settings:get("ultra_low_power") then
             self:_switchbot_tick()
+            self:_gcal_tick()
         end
         if self.settings:get("ultra_low_power")
             and os.date("*t").min % 15 ~= 0 then
@@ -1393,6 +1398,13 @@ function Frame:_paint_calendar(bb, L)
     local first_wday = cl.first_wday
     local days_in_month = cl.days_in_month
     local holidays = Logic.holidays_in_month(year, month)
+    local gcal_days = nil
+    if self.settings:get("gcal") and self.settings:get("gcal_dots") then
+        local m0 = os.time{ year = year, month = month, day = 1 }
+        local m1 = os.time{ year = year, month = month + 1, day = 1 }
+        gcal_days = GCal.days_with_events(self:_gcal_events(), m0, m1,
+            self.settings:get("gcal_recurring"))
+    end
     local rows = math.ceil((first_wday - 1 + days_in_month) / 7)
     local row_h = (L.content_h - y - math.floor(30 * L.scale)) / rows
     for day = 1, days_in_month do
@@ -1421,6 +1433,17 @@ function Frame:_paint_calendar(bb, L)
         draw_text_fit(bb, tostring(day), cx, cy, col_w - 8,
             math.floor(30 * L.scale), is_today or holidays[day] ~= nil,
             color)
+        if gcal_days then
+            local day_no = math.floor((os.time{ year = year,
+                month = month, day = day, hour = 12 } + 9 * 3600)
+                / 86400)
+            if gcal_days[day_no] then
+                local dr = math.max(3, math.floor(4 * L.scale))
+                bb:paintRect(math.floor(cx) - dr,
+                    math.floor(cy + row_h - 16 * L.scale) - dr,
+                    dr * 2, dr * 2, is_today and T.bg or T.fg)
+            end
+        end
         if holidays[day] then
             draw_text_fit(bb, holidays[day], cx,
                 cy + math.floor(58 * L.scale), col_w - 6,
@@ -1613,6 +1636,29 @@ function Frame:_paint_calendar_day(bb, L)
         Astronomy.jd_from_unix(noon - 86400))
     if term_today.current ~= term_yesterday.current then
         ly = row(lx, ly, lw, "二十四節気", term_today.current)
+    end
+
+    if self.settings:get("gcal") then
+        ly = ly + math.floor(16 * L.scale)
+        draw_text(bb, "予定", lx, ly, math.floor(19 * L.scale),
+            false, T.sub)
+        ly = ly + math.floor(40 * L.scale)
+        local evs = GCal.events_on(self:_gcal_events(), noon,
+            self.settings:get("gcal_recurring"))
+        if #evs == 0 then
+            draw_text(bb, self._gcal_error or "予定なし", lx, ly,
+                math.floor(18 * L.scale), false, T.sub)
+        else
+            for i, ev in ipairs(evs) do
+                if i > 6 then break end
+                local when = ev.all_day and "終日"
+                    or os.date("%H:%M", ev.start)
+                draw_text_fit(bb, when .. " " .. ev.title,
+                    lx + lw / 2, ly, lw, math.floor(18 * L.scale),
+                    false, T.fg)
+                ly = ly + math.floor(36 * L.scale)
+            end
+        end
     end
 
     -- Right column: best window first, then sun and planets.
@@ -3237,6 +3283,12 @@ function Frame:_settings_rows(page)
               value = "開く ›" },
             { id = "switchbot_home", label = "ホームに表示する気温",
               value = self:_switchbot_home_label() },
+            { id = "gcal", label = "Googleカレンダー",
+              value = onoff(st:get("gcal")) },
+            { id = "gcal_recurring", label = "繰り返し予定の表示",
+              value = onoff(st:get("gcal_recurring")) },
+            { id = "gcal_dots", label = "予定のある日の点",
+              value = onoff(st:get("gcal_dots")) },
         }
     end
     return {
@@ -3390,6 +3442,44 @@ end
 
 -- SwitchBot meters: fetched every 15 minutes when enabled in
 -- settings; readings are logged locally for the history graph.
+function Frame:_gcal_events()
+    if self._gcal_events_cache then return self._gcal_events_cache end
+    local ics, fetched = GCal.load_cache(DataStorage:getSettingsDir())
+    self._gcal_fetched = fetched
+    self._gcal_events_cache = ics and GCal.parse(ics) or {}
+    return self._gcal_events_cache
+end
+
+function Frame:_gcal_tick(force)
+    if not self.settings:get("gcal") then return end
+    local now = os.time()
+    if not force and self._gcal_fetch_at
+        and now - self._gcal_fetch_at < GCal.FETCH_INTERVAL then
+        return
+    end
+    local _, fetched = GCal.load_cache(DataStorage:getSettingsDir())
+    if not force and fetched
+        and now - fetched < GCal.FETCH_INTERVAL then
+        self._gcal_fetch_at = fetched
+        return
+    end
+    self._gcal_fetch_at = now
+    local cfg, err = GCal.load_config(DataStorage:getSettingsDir())
+    if not cfg then
+        self._gcal_error = err
+        return
+    end
+    local ics, ferr = GCal.fetch(cfg)
+    if not ics then
+        self._gcal_error = ferr
+        return
+    end
+    self._gcal_error = nil
+    GCal.save_cache(DataStorage:getSettingsDir(), ics)
+    self._gcal_events_cache = GCal.parse(ics)
+    self._gcal_fetched = now
+end
+
 function Frame:_switchbot_tick()
     if not self.settings:get("switchbot") then return end
     local now = os.time()
@@ -3960,6 +4050,9 @@ function Frame:_tap_settings(x, y, L)
         st:set("photo_interval", nxt)
     else
         st:set(id, not st:get(id))
+    end
+    if id == "gcal" and st:get("gcal") then
+        self:_gcal_tick(true)
     end
     if id == "switchbot" and st:get("switchbot") then
         self._switchbot_at = nil
