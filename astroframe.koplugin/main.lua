@@ -3279,15 +3279,15 @@ function Frame:_settings_rows(page)
               value = onoff(st:get("star_lines")) },
             { id = "switchbot", label = "SwitchBot気温",
               value = onoff(st:get("switchbot")) },
-            { id = "switchbot_graph", label = "気温履歴グラフ",
+            { id = "switchbot_graph", indent = true, label = "気温履歴グラフ",
               value = "開く ›" },
-            { id = "switchbot_home", label = "ホームに表示する気温",
+            { id = "switchbot_home", indent = true, label = "ホームに表示する気温",
               value = self:_switchbot_home_label() },
             { id = "gcal", label = "Googleカレンダー",
               value = onoff(st:get("gcal")) },
-            { id = "gcal_recurring", label = "繰り返し予定の表示",
+            { id = "gcal_recurring", indent = true, label = "繰り返し予定の表示",
               value = onoff(st:get("gcal_recurring")) },
-            { id = "gcal_dots", label = "予定のある日の点",
+            { id = "gcal_dots", indent = true, label = "予定のある日の点",
               value = onoff(st:get("gcal_dots")) },
         }
     end
@@ -3790,12 +3790,16 @@ function Frame:_paint_settings(bb, L)
         -- fixed offset lets the text cross the separator line.
         local lh = text_width(row.label, font_size, false).h
         local ty = y + math.floor((sl.row_h - lh) / 2)
-        draw_text(bb, row.label, sl.margin, ty, font_size, false)
+        draw_text(bb, row.label,
+            sl.margin + (row.indent and math.floor(40 * L.scale) or 0),
+            ty, font_size, false,
+            row.indent and T.sub or nil)
         local vw = text_width(row.value, font_size, true)
         draw_text(bb, row.value, sl.margin + sl.row_w - vw.w,
             y + math.floor((sl.row_h - vw.h) / 2), font_size, true)
-        bb:paintRect(sl.margin, y + sl.row_h - 2,
-            sl.row_w, 2, T.line)
+        local indent_px = row.indent and math.floor(40 * L.scale) or 0
+        bb:paintRect(sl.margin + indent_px, y + sl.row_h - 2,
+            sl.row_w - indent_px, 2, T.line)
     end
     local nav_y = sl.top + 11 * sl.row_h + math.floor(16 * L.scale)
     draw_text_fit(bb, page == 1 and "次のページ ›"
