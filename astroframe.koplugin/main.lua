@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.28.0"
+local VERSION = "0.29.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -815,7 +815,20 @@ function Frame:onTap(ges)
         return true
     end
     if self.screen_id == "calendar" then
+        if self._cal_event then
+            self._cal_event = nil
+            UIManager:setDirty(self, "full")
+            return true
+        end
         if self._cal_day then
+            for _, r in ipairs(self._cal_event_rects or {}) do
+                if x >= r.x and x < r.x + r.w
+                    and y >= r.y and y < r.y + r.h then
+                    self._cal_event = r.ev
+                    UIManager:setDirty(self, "full")
+                    return true
+                end
+            end
             self._cal_day = nil
             UIManager:setDirty(self, "full")
             return true
@@ -1571,6 +1584,72 @@ function Frame:_best_window(profile, year, month, day)
     }
 end
 
+function Frame:_paint_calendar_event(bb, L)
+    local T = self:_theme()
+    bb:paintRect(0, 0, L.w, L.content_h, T.bg)
+    local ev = self._cal_event
+    local margin = math.floor(80 * L.scale)
+    local w = L.w - margin * 2
+    draw_text(bb, "◀ 戻る", margin, math.floor(36 * L.scale),
+        math.floor(18 * L.scale), false, T.sub)
+    local y = math.floor(90 * L.scale)
+    local d = draw_text_fit(bb, ev.title, L.w / 2, y, w,
+        math.floor(34 * L.scale), true, T.fg)
+    y = y + d.h + math.floor(24 * L.scale)
+    bb:paintRect(margin, y, w, 2, T.fg)
+    y = y + math.floor(36 * L.scale)
+    local function line(label, value)
+        if not value or value == "" then return end
+        draw_text(bb, label, margin, y, math.floor(19 * L.scale),
+            false, T.sub)
+        local dd = draw_text_fit(bb, value,
+            margin + math.floor(150 * L.scale)
+                + (w - math.floor(150 * L.scale)) / 2,
+            y - math.floor(2 * L.scale),
+            w - math.floor(150 * L.scale),
+            math.floor(21 * L.scale), false, T.fg)
+        y = y + math.max(dd.h, math.floor(40 * L.scale))
+            + math.floor(16 * L.scale)
+    end
+    local when
+    if ev.all_day then
+        when = os.date("%Y年%m月%d日（終日）", ev.start)
+    else
+        when = os.date("%Y年%m月%d日 %H:%M", ev.start)
+            .. " 〜 " .. os.date("%H:%M", ev.finish)
+        if os.date("%Y%m%d", ev.start)
+            ~= os.date("%Y%m%d", ev.finish) then
+            when = os.date("%Y年%m月%d日 %H:%M", ev.start)
+                .. " 〜 " .. os.date("%m月%d日 %H:%M", ev.finish)
+        end
+    end
+    line("日時", when)
+    line("カレンダー", ev.calendar)
+    line("場所", ev.location)
+    if ev.description and ev.description ~= "" then
+        y = y + math.floor(10 * L.scale)
+        draw_text(bb, "説明", margin, y, math.floor(19 * L.scale),
+            false, T.sub)
+        y = y + math.floor(44 * L.scale)
+        -- simple wrap by character count
+        local text = ev.description
+        local per = 42
+        local i = 1
+        local chars = {}
+        for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+            chars[#chars + 1] = ch
+        end
+        while i <= #chars and y < L.content_h - math.floor(60 * L.scale) do
+            local chunk = table.concat(chars, "", i,
+                math.min(i + per - 1, #chars))
+            draw_text(bb, chunk, margin, y,
+                math.floor(19 * L.scale), false, T.fg)
+            y = y + math.floor(40 * L.scale)
+            i = i + per
+        end
+    end
+end
+
 function Frame:_paint_calendar_day(bb, L)
     local T = self:_theme()
     bb:paintRect(0, 0, L.w, L.content_h, T.bg)
@@ -1645,6 +1724,7 @@ function Frame:_paint_calendar_day(bb, L)
         ly = ly + math.floor(40 * L.scale)
         local evs = GCal.events_on(self:_gcal_events(), noon,
             self.settings:get("gcal_recurring"))
+        self._cal_event_rects = {}
         if #evs == 0 then
             draw_text(bb, self._gcal_error or "予定なし", lx, ly,
                 math.floor(18 * L.scale), false, T.sub)
@@ -1659,6 +1739,9 @@ function Frame:_paint_calendar_day(bb, L)
                 draw_text_fit(bb, when .. " " .. title,
                     lx + lw / 2, ly, lw, math.floor(18 * L.scale),
                     false, T.fg)
+                self._cal_event_rects[#self._cal_event_rects + 1] = {
+                    x = lx, y = ly - math.floor(6 * L.scale),
+                    w = lw, h = math.floor(36 * L.scale), ev = ev }
                 ly = ly + math.floor(36 * L.scale)
             end
         end
@@ -4150,7 +4233,9 @@ function Frame:paintTo(bb, x, y)
         if self.screen_id == "home" then
             self:_paint_home(bb, L)
         elseif self.screen_id == "calendar" then
-            if self._cal_day then
+            if self._cal_event then
+                self:_paint_calendar_event(bb, L)
+            elseif self._cal_day then
                 self:_paint_calendar_day(bb, L)
             else
                 self:_paint_calendar(bb, L)

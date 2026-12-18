@@ -85,6 +85,10 @@ function GCal.parse(ics)
             end
             if name == "SUMMARY" then
                 cur.title = unescape(value)
+            elseif name == "DESCRIPTION" then
+                cur.description = unescape(value)
+            elseif name == "LOCATION" then
+                cur.location = unescape(value)
             elseif name == "DTSTART" then
                 cur.start, cur.all_day = parse_dt(value)
             elseif name == "DTEND" then
@@ -202,6 +206,8 @@ function GCal.events_on(events, epoch, show_recurring)
                     start = t, finish = t + dur,
                     all_day = ev.all_day or false,
                     calendar = ev.calendar,
+                    description = ev.description,
+                    location = ev.location,
                 }
             end
         end
