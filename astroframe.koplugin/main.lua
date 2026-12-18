@@ -431,6 +431,7 @@ function Frame:_power_mode()
 end
 
 function Frame:_start_keep_awake()
+    if self._keep_awake then return end
     if self:_power_mode() ~= "mains"
         and not self.settings:get("ultra_low_power") then
         return
