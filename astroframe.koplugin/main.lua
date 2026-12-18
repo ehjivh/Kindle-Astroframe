@@ -41,7 +41,7 @@ local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.25.2"
+local VERSION = "0.25.3"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -543,7 +543,10 @@ function Frame:_apply_night_dim()
         local cur = intensity()
         if cur and cur > target then
             if self._saved_intensity == nil then
-                self._saved_intensity = cur
+                -- Remember a usable brightness even when the light
+                -- was already dimmed/off, so leaving ultra-low-power
+                -- does not restore darkness.
+                self._saved_intensity = math.max(cur, 12)
             end
             pcall(function() powerd:setIntensity(target) end)
         end
@@ -646,7 +649,20 @@ end
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
         self:_battery_log_sample()
-        if self._wifi_ok == false then
+        if self._keep_awake and Device:isKindle() then
+            os.execute(
+                "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+        end
+        local ip_out = shell_output("ip -4 addr show") or ""
+        self._wifi_ok = false
+        for addr in ip_out:gmatch("inet (%d+%.%d+%.%d+%.%d+)") do
+            if addr ~= "127.0.0.1" then
+                self._wifi_ok = true
+                break
+            end
+        end
+        self._wifi_check_at = os.time()
+        if not self._wifi_ok then
             self:_wifi_reconnect(false)
         end
         if not self.settings:get("ultra_low_power") then
@@ -656,10 +672,6 @@ function Frame:_schedule_minute_tick()
             and os.date("*t").min % 15 ~= 0 then
             self:_schedule_minute_tick()
             return
-        end
-        if self._keep_awake and Device:isKindle() then
-            os.execute(
-                "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
         end
         self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
