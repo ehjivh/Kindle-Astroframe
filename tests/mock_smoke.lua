@@ -236,6 +236,8 @@ frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
 check("power mode battery", plugin.settings:get("power_mode") == "battery"
     and plugin_share.keepalive == nil)
 frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
+check("power mode auto", plugin.settings:get("power_mode") == "auto")
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
 check("power mode mains", plugin.settings:get("power_mode") == "mains"
     and plugin_share.keepalive == true)
 -- Settings page 2 holds clock/star toggles; nav row switches pages.
