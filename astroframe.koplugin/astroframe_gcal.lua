@@ -62,7 +62,7 @@ local function parse_dt(value)
 end
 
 local function unescape(text)
-    return (text:gsub("\\n", " "):gsub("\\,", ",")
+    return (text:gsub("\\n", "\n"):gsub("\\,", ",")
         :gsub("\\;", ";"):gsub("\\\\", "\\"))
 end
 

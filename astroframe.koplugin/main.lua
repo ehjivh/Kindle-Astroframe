@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.30.0"
+local VERSION = "0.31.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1313,7 +1313,10 @@ function Frame:_paint_home(bb, L)
         if max_pop then
             text = text .. string.format("  降水%d%%", max_pop)
         end
-        if day.temp_max then
+        if day.temp_max and day.temp_min then
+            text = text .. string.format("  最高%d℃/最低%d℃",
+                day.temp_max, day.temp_min)
+        elseif day.temp_max then
             text = text .. string.format("  最高%d℃", day.temp_max)
         end
         y = y + d.h + math.floor(18 * L.scale)
@@ -1654,21 +1657,32 @@ function Frame:_paint_calendar_event(bb, L)
         draw_text(bb, "説明", margin, y, math.floor(19 * L.scale),
             false, T.sub)
         y = y + math.floor(44 * L.scale)
-        -- simple wrap by character count
-        local text = ev.description
+        -- wrap by character count, honouring the description's
+        -- own line breaks (blank lines stay blank)
         local per = 42
-        local i = 1
-        local chars = {}
-        for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-            chars[#chars + 1] = ch
-        end
-        while i <= #chars and y < L.content_h - math.floor(60 * L.scale) do
-            local chunk = table.concat(chars, "", i,
-                math.min(i + per - 1, #chars))
-            draw_text(bb, chunk, margin, y,
-                math.floor(19 * L.scale), false, T.fg)
-            y = y + math.floor(40 * L.scale)
-            i = i + per
+        for para in (ev.description .. "\n"):gmatch("(.-)\n") do
+            if y >= L.content_h - math.floor(60 * L.scale) then
+                break
+            end
+            if para == "" then
+                y = y + math.floor(24 * L.scale)
+            else
+                local chars = {}
+                for ch in para:gmatch(
+                        "[%z\1-\127\194-\244][\128-\191]*") do
+                    chars[#chars + 1] = ch
+                end
+                local i = 1
+                while i <= #chars
+                    and y < L.content_h - math.floor(60 * L.scale) do
+                    local chunk = table.concat(chars, "", i,
+                        math.min(i + per - 1, #chars))
+                    draw_text(bb, chunk, margin, y,
+                        math.floor(19 * L.scale), false, T.fg)
+                    y = y + math.floor(40 * L.scale)
+                    i = i + per
+                end
+            end
         end
     end
 end
