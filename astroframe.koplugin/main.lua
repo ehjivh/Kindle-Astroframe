@@ -41,7 +41,7 @@ local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.24.0"
+local VERSION = "0.25.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -637,6 +637,9 @@ end
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
         self:_battery_log_sample()
+        if self._wifi_ok == false then
+            self:_wifi_reconnect(false)
+        end
         if not self.settings:get("ultra_low_power") then
             self:_switchbot_tick()
         end
@@ -822,9 +825,17 @@ function Frame:onTap(ges)
         UIManager:setDirty(self, "full")
         return true
     end
-    if self.screen_id == "home"
-        and self.settings:get("home_content") ~= "star" then
-        self:advance_photo()
+    if self.screen_id == "home" then
+        local wr = self._wifi_icon_rect
+        if wr and x >= wr.x and x < wr.x + wr.w
+            and y >= wr.y and y < wr.y + wr.h then
+            self:_wifi_reconnect(true)
+            UIManager:setDirty(self, "full")
+            return true
+        end
+        if self.settings:get("home_content") ~= "star" then
+            self:advance_photo()
+        end
     end
     return true
 end
@@ -1143,6 +1154,30 @@ local function paint_moon(bb, cx, cy, r, illum, waxing, lit, dark, outline)
     end
 end
 
+-- Try to bring Wi-Fi back: KOReader's network manager first, then
+-- the Kindle wireless switch and wpa reassociation as fallbacks.
+function Frame:_wifi_reconnect(manual)
+    local now = os.time()
+    if not manual and self._wifi_retry_at
+        and now - self._wifi_retry_at < 300 then
+        return
+    end
+    self._wifi_retry_at = now
+    local ok, NetworkMgr = pcall(require, "ui/network/manager")
+    if ok and NetworkMgr and NetworkMgr.turnOnWifi then
+        pcall(function() NetworkMgr:turnOnWifi() end)
+    end
+    shell_output("lipc-set-prop com.lab126.cmd wirelessEnable 1")
+    shell_output("wpa_cli -i wlan0 reassociate")
+    self._wifi_check_at = nil
+    if manual then
+        UIManager:show(InfoMessage:new{
+            text = "Wi-Fi再接続を試行しました",
+            timeout = 3,
+        })
+    end
+end
+
 function Frame:_paint_home(bb, L)
     local T = self:_theme()
     local photo_w = math.floor(L.w * 0.62)
@@ -1275,13 +1310,20 @@ function Frame:_paint_home(bb, L)
     if not self._wifi_ok then
         notices[#notices + 1] = paint_icon_no_wifi
     end
+    self._wifi_icon_rect = nil
     if #notices > 0 then
         local icon_w = math.floor(84 * L.scale)
         local start_x = cx - icon_w * (#notices - 1) / 2
         local iy = L.content_h - math.floor(104 * L.scale)
         for i, paint_icon in ipairs(notices) do
-            paint_icon(bb, start_x + icon_w * (i - 1), iy,
-                L.scale, T.fg)
+            local ix = start_x + icon_w * (i - 1)
+            paint_icon(bb, ix, iy, L.scale, T.fg)
+            if paint_icon == paint_icon_no_wifi then
+                self._wifi_icon_rect = {
+                    x = ix - icon_w / 2, y = iy - math.floor(40 * L.scale),
+                    w = icon_w, h = math.floor(80 * L.scale),
+                }
+            end
         end
     end
     paint_battery(bb, cx, L.content_h - math.floor(52 * L.scale),
