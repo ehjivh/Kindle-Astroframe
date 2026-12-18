@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.27.0"
+local VERSION = "0.28.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1653,7 +1653,10 @@ function Frame:_paint_calendar_day(bb, L)
                 if i > 6 then break end
                 local when = ev.all_day and "終日"
                     or os.date("%H:%M", ev.start)
-                draw_text_fit(bb, when .. " " .. ev.title,
+                local title = ev.calendar
+                    and (ev.title .. "（" .. ev.calendar .. "）")
+                    or ev.title
+                draw_text_fit(bb, when .. " " .. title,
                     lx + lw / 2, ly, lw, math.floor(18 * L.scale),
                     false, T.fg)
                 ly = ly + math.floor(36 * L.scale)
@@ -3444,10 +3447,12 @@ end
 -- settings; readings are logged locally for the history graph.
 function Frame:_gcal_events()
     if self._gcal_events_cache then return self._gcal_events_cache end
-    local ics, fetched = GCal.load_cache(DataStorage:getSettingsDir())
+    local cfg = GCal.load_config(DataStorage:getSettingsDir())
+    local events, fetched = GCal.load_all_cached(
+        DataStorage:getSettingsDir(), cfg)
     self._gcal_fetched = fetched
-    self._gcal_events_cache = ics and GCal.parse(ics) or {}
-    return self._gcal_events_cache
+    self._gcal_events_cache = events
+    return events
 end
 
 function Frame:_gcal_tick(force)
@@ -3469,14 +3474,32 @@ function Frame:_gcal_tick(force)
         self._gcal_error = err
         return
     end
-    local ics, ferr = GCal.fetch(cfg)
-    if not ics then
-        self._gcal_error = ferr
-        return
+    local events = {}
+    local errors = {}
+    for i, cal in ipairs(cfg.calendars) do
+        local ics, ferr = GCal.fetch(cal)
+        if ics then
+            GCal.save_cache(DataStorage:getSettingsDir(), ics, i)
+            for _, ev in ipairs(GCal.parse(ics)) do
+                ev.calendar = cal.label
+                events[#events + 1] = ev
+            end
+        else
+            errors[#errors + 1] = (cal.label or ("カレンダー" .. i))
+                .. ": " .. tostring(ferr)
+            local cached = GCal.load_cache(
+                DataStorage:getSettingsDir(), i)
+            if cached then
+                for _, ev in ipairs(GCal.parse(cached)) do
+                    ev.calendar = cal.label
+                    events[#events + 1] = ev
+                end
+            end
+        end
     end
-    self._gcal_error = nil
-    GCal.save_cache(DataStorage:getSettingsDir(), ics)
-    self._gcal_events_cache = GCal.parse(ics)
+    self._gcal_error = #errors > 0 and table.concat(errors, " / ")
+        or nil
+    self._gcal_events_cache = events
     self._gcal_fetched = now
 end
 

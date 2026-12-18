@@ -9,9 +9,16 @@
 
 ```lua
 return {
-    ical_url = "https://calendar.google.com/calendar/ical/.../basic.ics",
+    calendars = {
+        { label = "個人",
+          ical_url = "https://calendar.google.com/calendar/ical/.../basic.ics" },
+        { label = "仕事",
+          ical_url = "https://calendar.google.com/calendar/ical/.../basic.ics" },
+    },
 }
 ```
+
+複数のカレンダーを登録できます。予定にはカレンダー名（label）が付きます。1件だけなら `return { ical_url = "..." }` の形でも構いません。
 
 3. astroframeの設定2ページ目で「Googleカレンダー」をONにします。
 

@@ -201,6 +201,7 @@ function GCal.events_on(events, epoch, show_recurring)
                     title = ev.title or "（無題）",
                     start = t, finish = t + dur,
                     all_day = ev.all_day or false,
+                    calendar = ev.calendar,
                 }
             end
         end
@@ -231,20 +232,38 @@ function GCal.load_config(settings_dir)
     local chunk = loadfile(path)
     if not chunk then return nil, "設定ファイルがありません" end
     local ok, cfg = pcall(chunk)
-    if not ok or type(cfg) ~= "table" or not cfg.ical_url then
+    if not ok or type(cfg) ~= "table" then
         return nil, "設定ファイルの形式が不正です"
     end
-    return cfg
+    -- Accept either one ical_url or a calendars list of
+    -- { label = "...", ical_url = "..." } entries.
+    local calendars = {}
+    if type(cfg.calendars) == "table" then
+        for _, c in ipairs(cfg.calendars) do
+            if type(c) == "table" and c.ical_url then
+                calendars[#calendars + 1] = {
+                    label = c.label, ical_url = c.ical_url }
+            end
+        end
+    end
+    if cfg.ical_url then
+        calendars[#calendars + 1] =
+            { label = cfg.label, ical_url = cfg.ical_url }
+    end
+    if #calendars == 0 then
+        return nil, "設定ファイルの形式が不正です"
+    end
+    return { calendars = calendars }
 end
 
 GCal.FETCH_INTERVAL = 3600
 
-function GCal.fetch(cfg)
+function GCal.fetch(cal)
     local https = require("ssl.https")
     local ltn12 = require("ltn12")
     local chunks = {}
     local ok, code = https.request{
-        url = cfg.ical_url,
+        url = cal.ical_url,
         sink = ltn12.sink.table(chunks),
         headers = { ["User-Agent"] = "astroframe (Kindle PW3)" },
     }
@@ -254,12 +273,13 @@ function GCal.fetch(cfg)
     return table.concat(chunks)
 end
 
-function GCal.cache_path(settings_dir)
-    return settings_dir .. "/astroframe_gcal.ics"
+function GCal.cache_path(settings_dir, index)
+    return settings_dir .. "/astroframe_gcal"
+        .. (index and ("_" .. index) or "") .. ".ics"
 end
 
-function GCal.save_cache(settings_dir, ics)
-    local f = io.open(GCal.cache_path(settings_dir), "w")
+function GCal.save_cache(settings_dir, ics, index)
+    local f = io.open(GCal.cache_path(settings_dir, index), "w")
     if not f then return end
     f:write(ics)
     f:close()
@@ -267,8 +287,8 @@ function GCal.save_cache(settings_dir, ics)
     if t then t:write(tostring(os.time())) t:close() end
 end
 
-function GCal.load_cache(settings_dir)
-    local f = io.open(GCal.cache_path(settings_dir), "r")
+function GCal.load_cache(settings_dir, index)
+    local f = io.open(GCal.cache_path(settings_dir, index), "r")
     if not f then return nil end
     local ics = f:read("*a")
     f:close()
@@ -276,6 +296,27 @@ function GCal.load_cache(settings_dir)
     local t = io.open(settings_dir .. "/astroframe_gcal.time", "r")
     if t then fetched = tonumber(t:read("*a")) t:close() end
     return ics, fetched
+end
+
+-- All cached calendars merged; each event carries its calendar label.
+function GCal.load_all_cached(settings_dir, cfg)
+    local events = {}
+    local fetched = nil
+    local calendars = cfg and cfg.calendars or { {} }
+    for i, cal in ipairs(calendars) do
+        local ics, at = GCal.load_cache(settings_dir, i)
+        if not ics and i == 1 then
+            ics, at = GCal.load_cache(settings_dir)
+        end
+        if at then fetched = at end
+        if ics then
+            for _, ev in ipairs(GCal.parse(ics)) do
+                ev.calendar = cal.label
+                events[#events + 1] = ev
+            end
+        end
+    end
+    return events, fetched
 end
 
 return GCal
