@@ -41,7 +41,7 @@ local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.25.0"
+local VERSION = "0.25.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -1382,8 +1382,8 @@ function Frame:_paint_calendar(bb, L)
         local is_today = offset == 0 and day == now.day
         if is_today then
             local r = math.floor(36 * L.scale)
-            local ccx = cx - math.floor(5 * L.scale)
-            local ccy = cy + math.floor(38 * L.scale)
+            local ccx = cx + math.floor(3 * L.scale)
+            local ccy = cy + math.floor(44 * L.scale)
             for dy = -r, r do
                 local half = math.floor(math.sqrt(
                     math.max(0, r * r - dy * dy)))
@@ -2413,19 +2413,30 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
                 math.floor(y1 + (y2 - y1) * t), 2, 2, color)
         end
     end
+    -- Grid lines are fine dotted lines (2px dots every ~7px),
+    -- matching how the lower altitude ring rendered.
     local function circle(rr, color)
-        for i = 0, 360 do
-            local a = math.rad(i)
+        local steps = math.max(24, math.floor(2 * math.pi * rr / 7))
+        for i = 0, steps - 1 do
+            local a = 2 * math.pi * i / steps
             bb:paintRect(cx + math.floor(rr * math.cos(a)),
                 cy + math.floor(rr * math.sin(a)), 2, 2, color)
         end
     end
+    local function dotted_line(x1, y1, x2, y2, color)
+        local dist = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+        local steps = math.max(1, math.floor(dist / 7))
+        for i = 0, steps do
+            local t = i / steps
+            bb:paintRect(math.floor(x1 + (x2 - x1) * t),
+                math.floor(y1 + (y2 - y1) * t), 2, 2, color)
+        end
+    end
 
-    -- Azimuth spokes every 30 degrees, drawn exactly like the
-    -- altitude rings (solid 2px, same color).
+    -- Azimuth spokes every 30 degrees, dotted like the rings.
     for az = 0, 330, 30 do
         local a = math.rad(az)
-        line(cx, cy, cx - radius * math.sin(a),
+        dotted_line(cx, cy, cx - radius * math.sin(a),
             cy - radius * math.cos(a), T.line)
     end
     circle(math.floor(radius * 2 / 3), T.line)
