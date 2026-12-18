@@ -1,6 +1,6 @@
 # Kindle Astro Frame
 
-Jailbreak済みKindle Paperwhite（第7世代／PW3）を、横置きのフォトフレーム兼天文・天気ダッシュボードとして使うKOReaderプラグイン `astroframe.koplugin` である。表示内容の生成はすべて端末内で行い、外部から取得するのは気象庁の天気・警報データ、ISSの軌道要素（CelesTrak）、アップデート確認時のGitHubリリース情報と、設定でONにしたときだけ取得するSwitchBot温湿度計の気温・湿度とGoogleカレンダーの予定だけである。最新版はv0.32.0である。
+Jailbreak済みKindle Paperwhite（第7世代／PW3）を、横置きのフォトフレーム兼天文・天気ダッシュボードとして使うKOReaderプラグイン `astroframe.koplugin` である。表示内容の生成はすべて端末内で行い、外部から取得するのは気象庁の天気・警報データ、ISSの軌道要素（CelesTrak）、アップデート確認時のGitHubリリース情報と、設定でONにしたときだけ取得するSwitchBot温湿度計の気温・湿度とGoogleカレンダーの予定だけである。最新版はv0.33.0である。
 
 仕様は [SPEC.md](SPEC.md)、導入手順は [docs/INSTALL.md](docs/INSTALL.md)、アップデート手順は [docs/UPDATE.md](docs/UPDATE.md)、専用機化（キオスク化）の手順メモは [docs/KIOSK.md](docs/KIOSK.md)、作業記録は [docs/WORK_LOG.md](docs/WORK_LOG.md) にある。出典とライセンスは [NOTICE.md](NOTICE.md) を参照。
 
@@ -63,7 +63,7 @@ Jailbreak済みKindle Paperwhite（第7世代／PW3）を、横置きのフォ�
 | モード | スリープ | 画面更新 | 用途 |
 |---|---|---|---|
 | 常時給電 | 抑止する（画面を出し続ける） | 毎分 | USB給電で卓上設置するとき |
-| 電池 | 許可する | RTC起床で20分ごと（残量低下時は60分ごと） | 給電なしで置くとき。スリープ中はKindleのロック画面に置き換わることがある |
+| 電池 | 抑止する（画面を出し続ける） | 15分ごと。取得・自動切替・写真送りは通常どおり | 給電なしで置くとき。超省電力より緩い省電力 |
 | 自動（充電で切替） | 充電中は常時給電、充電が切れると電池 | 上記2つの切替 | 給電と持ち運びを往復するとき |
 | 超省電力（別設定、ON/OFF） | 抑止したまま画面を残す | 15分ごと。フロントライト完全OFF、天気・SwitchBot・Googleカレンダー取得、自動切替、写真送りは停止 | 電池駆動で画面を残したまま消費を抑えるとき |
 

@@ -223,7 +223,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.32.0")
+    info[1].label == "astroframe" and info[1].value == "v0.33.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -234,7 +234,7 @@ check("profile toggled to work", plugin.settings:get("profile_id") == "work")
 -- Power mode row (2nd) toggles keep-awake off and on.
 frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
 check("power mode battery", plugin.settings:get("power_mode") == "battery"
-    and plugin_share.keepalive == nil)
+    and plugin_share.keepalive == true)
 frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
 check("power mode auto", plugin.settings:get("power_mode") == "auto")
 frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })

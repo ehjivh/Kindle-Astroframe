@@ -42,7 +42,7 @@ local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
 
 local Screen = Device.screen
-local VERSION = "0.32.0"
+local VERSION = "0.33.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -432,10 +432,9 @@ end
 
 function Frame:_start_keep_awake()
     if self._keep_awake then return end
-    if self:_power_mode() ~= "mains"
-        and not self.settings:get("ultra_low_power") then
-        return
-    end
+    -- Sleep is suppressed in every power mode, battery included:
+    -- the dashboard stays on screen and only the refresh cadence
+    -- changes (battery/ultra: every 15 minutes).
     self._prev_pause_auto_suspend = PluginShare.pause_auto_suspend
     self._prev_keepalive = PluginShare.keepalive
     PluginShare.pause_auto_suspend = true
@@ -470,8 +469,7 @@ end
 
 function Frame:_apply_screensaver()
     if not G_reader_settings then return end
-    local sleep_allowed = not self.settings:get("ultra_low_power")
-        and self:_power_mode() == "battery"
+    local sleep_allowed = false -- sleep is always suppressed
     if sleep_allowed then
         if self._prev_screensaver_type == nil then
             self._prev_screensaver_type =
@@ -684,11 +682,7 @@ function Frame:_schedule_minute_tick()
             local _, charging = battery_info()
             if charging ~= self._last_charging then
                 self._last_charging = charging
-                if charging or self.settings:get("ultra_low_power") then
-                    self:_start_keep_awake()
-                else
-                    self:_stop_keep_awake()
-                end
+                self:_start_keep_awake()
                 self:_schedule_rtc_wake()
                 self:_apply_screensaver()
             end
@@ -697,7 +691,8 @@ function Frame:_schedule_minute_tick()
             self:_switchbot_tick()
             self:_gcal_tick()
         end
-        if self.settings:get("ultra_low_power")
+        if (self.settings:get("ultra_low_power")
+            or self:_power_mode() == "battery")
             and os.date("*t").min % 15 ~= 0 then
             self:_schedule_minute_tick()
             return
@@ -4176,12 +4171,7 @@ function Frame:_tap_settings(x, y, L)
         local mode = cur == "mains" and "battery"
             or cur == "battery" and "auto" or "mains"
         st:set("power_mode", mode)
-        if self:_power_mode() == "mains"
-            or st:get("ultra_low_power") then
-            self:_start_keep_awake()
-        else
-            self:_stop_keep_awake()
-        end
+        self:_start_keep_awake()
         self:_schedule_rtc_wake()
         self:_apply_screensaver()
     elseif id == "rotation" then
@@ -4221,11 +4211,8 @@ function Frame:_tap_settings(x, y, L)
             -- updates); it must not allow sleep, or the Kindle
             -- screensaver replaces the dashboard.
             self:_start_keep_awake()
-        elseif st:get("power_mode") == "mains" then
-            self:_start_keep_awake()
-            self:_restore_frontlight()
         else
-            self:_stop_keep_awake()
+            self:_start_keep_awake()
             self:_restore_frontlight()
         end
         self:_apply_night_dim()
