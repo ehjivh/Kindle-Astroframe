@@ -41,7 +41,7 @@ local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 
 local Screen = Device.screen
-local VERSION = "0.25.3"
+local VERSION = "0.26.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -546,7 +546,8 @@ function Frame:_apply_night_dim()
                 -- Remember a usable brightness even when the light
                 -- was already dimmed/off, so leaving ultra-low-power
                 -- does not restore darkness.
-                self._saved_intensity = math.max(cur, 12)
+                self._saved_intensity = self.settings:get("brightness")
+                    or math.max(cur, 12)
             end
             pcall(function() powerd:setIntensity(target) end)
         end
@@ -3222,6 +3223,8 @@ function Frame:_settings_rows(page)
     local function onoff(v) return v and "ON" or "OFF" end
     if page == 2 then
         return {
+            { id = "brightness", label = "画面の明るさ",
+              value = tostring(st:get("brightness") or 12) },
             { id = "clock_analog", label = "時計",
               value = st:get("clock_analog") and "アナログ" or "デジタル" },
             { id = "star_labels", label = "星図の文字",
@@ -3886,6 +3889,23 @@ function Frame:_tap_settings(x, y, L)
         local cur = st:get("home_content")
         st:set("home_content", cur == "photo" and "star"
             or cur == "star" and "solar" or "photo")
+    elseif id == "brightness" then
+        local choices = { 0, 2, 5, 8, 12, 16, 20, 24 }
+        local cur = st:get("brightness") or 12
+        local nxt = choices[1]
+        for i, v in ipairs(choices) do
+            if v == cur then
+                nxt = choices[i % #choices + 1]
+                break
+            end
+        end
+        st:set("brightness", nxt)
+        self._saved_intensity = nxt
+        if not st:get("ultra_low_power") then
+            pcall(function()
+                Device:getPowerDevice():setIntensity(nxt)
+            end)
+        end
     elseif id == "switchbot_graph" then
         self._settings_page = 5
     elseif id == "switchbot_home" then
