@@ -44,7 +44,7 @@ local Aircraft = require("astroframe_aircraft")
 local Satellites = require("astroframe_satellites")
 
 local Screen = Device.screen
-local VERSION = "0.35.0"
+local VERSION = "0.35.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -784,14 +784,29 @@ function Frame:_star_layer_visible()
         and self.settings:get("home_content") == "star"
 end
 
-function Frame:_aircraft_tick()
+function Frame:_aircraft_tick(from_entry)
     if not self.settings:get("star_aircraft")
         or self.settings:get("ultra_low_power")
         or not self:_star_layer_visible() then
         return
     end
+    -- In battery mode the screen only redraws every 15 minutes, so
+    -- polling every 120 seconds would fetch positions that are
+    -- never drawn. Poll on the redraw boundary instead; entering
+    -- the screen still fetches once.
+    if not from_entry and self:_power_mode() == "battery"
+        and os.date("*t").min % 15 ~= 0 then
+        return
+    end
     local profile = self:_profile()
     local now = os.time()
+    if self._aircraft_profile and self._aircraft_profile ~= profile.id then
+        -- Positions for the previous location must not be drawn
+        -- over the new one if the refetch fails.
+        self._aircraft_list = nil
+        self._aircraft_fetched_at = nil
+        self._aircraft_stale = false
+    end
     if self._aircraft_profile == profile.id
         and self._aircraft_attempt_at
         and now - self._aircraft_attempt_at
@@ -802,8 +817,17 @@ function Frame:_aircraft_tick()
     self._aircraft_profile = profile.id
     local list = Aircraft.fetch(profile.lat, profile.lon, VERSION)
     if not list then
-        -- Keep the previous list; the freshness note marks it.
-        self._aircraft_stale = true
+        -- Keep the previous list briefly; the freshness note marks
+        -- it. After 10 minutes the positions are meaningless
+        -- (cruise speed moves an aircraft ~150 km), so drop them.
+        if self._aircraft_fetched_at
+            and now - self._aircraft_fetched_at >= 600 then
+            self._aircraft_list = nil
+            self._aircraft_fetched_at = nil
+            self._aircraft_stale = false
+        else
+            self._aircraft_stale = true
+        end
         return
     end
     self._aircraft_stale = false
@@ -856,9 +880,16 @@ function Frame:_satellite_tick()
         and now - self._satellite_checked_at < 3600 then
         return
     end
-    self._satellite_checked_at = now
     self._satellite_entries = Satellites.refresh(
         DataStorage:getSettingsDir(), VERSION, true)
+    -- With no cached TLE group (e.g. the first fetch failed while
+    -- Wi-Fi was down), retry in 5 minutes instead of waiting the
+    -- full hour.
+    if self._satellite_entries and #self._satellite_entries > 0 then
+        self._satellite_checked_at = now
+    else
+        self._satellite_checked_at = now - 3600 + 300
+    end
 end
 
 -- Currently visible bright satellites (memoised for a minute;
@@ -927,7 +958,7 @@ function Frame:show_screen(id, manual)
     self._cal_day = nil
     if id == "settings" then self._settings_page = 1 end
     if id == "starchart" or id == "home" then
-        self:_aircraft_tick()
+        self:_aircraft_tick(true)
         self:_satellite_tick()
     end
     if manual ~= false then
