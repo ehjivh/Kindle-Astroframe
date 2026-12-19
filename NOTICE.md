@@ -30,6 +30,20 @@
   直接取得して表示する。画面には出典として気象庁と発表時刻を
   明示する。データの利用は気象庁の利用規約に従う。
 
+### 人工衛星・飛行機データ
+
+- ISSと明るい人工衛星の軌道要素（TLE）は CelesTrak
+  （https://celestrak.org/ ）から端末が直接取得し、12時間
+  キャッシュして端末内で位置を計算する（Kepler＋J2永年項の
+  近似でありSGP4ではない）。
+- 星図の飛行機レイヤーをONにしたときのみ、航空機の位置を
+  adsb.fi Open Data（https://opendata.adsb.fi/ 、個人・非商用
+  利用、出典表示が必要）から、機種・路線の補完を
+  adsbdb.com（https://www.adsbdb.com/ ）から取得する。
+  取得は星図表示中に限って120秒間隔とし、画面には取得時刻を
+  表示する。adsbdbの応答は表示対象の補完のために端末内へ
+  キャッシュする（再配布はしない）。
+
 ### 天文計算
 
 - `astroframe.koplugin/astronomy.lua` は Astro_Observing_MCP の

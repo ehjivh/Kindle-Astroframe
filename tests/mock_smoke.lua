@@ -240,7 +240,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.34.1")
+    info[1].label == "astroframe" and info[1].value == "v0.35.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -267,7 +267,24 @@ check("page2 clock toggle", plugin.settings:get("clock_analog") == true)
 frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h + 10 } })
 check("page2 clock toggle back",
     plugin.settings:get("clock_analog") == false)
-frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 11 + 20 } })
+-- Aircraft / satellite layer toggles (rows 5 and 6 of page 2).
+check("aircraft layer default off",
+    plugin.settings:get("star_aircraft") == false)
+check("satellite layer default on",
+    plugin.settings:get("star_satellites") == true)
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 4 + 10 } })
+check("aircraft layer on",
+    plugin.settings:get("star_aircraft") == true)
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 5 + 10 } })
+check("satellite layer off",
+    plugin.settings:get("star_satellites") == false)
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 5 + 10 } })
+check("satellite layer back on",
+    plugin.settings:get("star_satellites") == true)
+frame:paintTo(bb, 0, 0)
+check("paint settings page 2 with layers",
+    frame.last_paint_error == nil)
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 12 + 20 } })
 check("settings page 3 help", frame._settings_page == 3)
 frame:paintTo(bb, 0, 0)
 check("paint settings help", frame.last_paint_error == nil)
@@ -311,6 +328,27 @@ frame:onTap({ pos = { x = stl.info_x + 20,
     y = stl.toggles[2].y + 10 } })
 check("star toggles back on", plugin.settings:get("star_labels") == true
     and plugin.settings:get("star_lines") == true)
+-- Paint the chart with injected aircraft/satellite layer data
+-- (no network on the host; fetch paths fail soft via pcall).
+frame._aircraft_list = {
+    { hex = "86a123", callsign = "ANA123", altitude = 45,
+      azimuth = 120, track = 90,
+      meta = { type = "B738", origin = "RJTT",
+          destination = "RJBB" } },
+    { hex = "86f222", altitude = 20, azimuth = 300, track = 270 },
+}
+frame._aircraft_fetched_at = os.time()
+frame._aircraft_stale = true
+frame._satellite_entries = {}
+frame._satellite_visible = {
+    { name = "HST", norad = 20580, altitude = 60, azimuth = 45 },
+}
+frame._satellite_visible_at = os.time()
+frame._satellite_visible_profile =
+    plugin.settings:get("profile_id")
+frame:paintTo(bb, 0, 0)
+check("paint starchart with aircraft/satellite layers",
+    frame.last_paint_error == nil)
 frame:show_screen("home")
 
 -- Calendar day detail: tap a day cell, paint, tap back.

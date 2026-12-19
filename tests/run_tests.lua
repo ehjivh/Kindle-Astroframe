@@ -8,6 +8,8 @@ local Logic = require("astroframe_logic")
 local Profiles = require("astroframe_profiles")
 local Astronomy = require("astroframe_astronomy")
 local Weather = require("astroframe_weather")
+local Aircraft = require("astroframe_aircraft")
+local Satellites = require("astroframe_satellites")
 
 local failures = 0
 local function check(name, cond)
@@ -331,6 +333,120 @@ eq("lunisolar new year 2026", lunar.month * 100 + lunar.day, 101)
 lunar = Astronomy.lunisolar(jd_noon(2025, 8, 1))
 check("lunisolar leap month 2025", lunar.leap and lunar.month == 6
     and lunar.day == 8)
+
+
+-- Aircraft layer (adsb.fi parsing / elevation filter / adsbdb cache)
+eq("adsb.fi url", Aircraft.build_url(34.144546, 135.406136),
+    "https://opendata.adsb.fi/api/v3/lat/34.145/lon/135.406/dist/50")
+eq("callsign placeholder", Aircraft.clean_callsign("@@@@@@@@" ), nil)
+eq("callsign padded", Aircraft.clean_callsign("@@ANA123 "), "ANA123")
+local ac_body = { ac = {
+    -- Near overhead at cruise altitude: high elevation, kept.
+    { hex = "86a123", flight = "ANA123 ", lat = 34.17, lon = 135.40,
+      alt_baro = 35000, track = 90, t = "B738" },
+    -- Far away and low: below the 15-degree threshold, dropped.
+    { hex = "86b456", flight = "JAL456", lat = 34.90, lon = 135.40,
+      alt_baro = 5000, track = 180 },
+    -- On the ground: dropped even though alt_geom exists.
+    { hex = "86c789", flight = "SKY789", lat = 34.15, lon = 135.41,
+      alt_baro = "ground", alt_geom = 300 },
+    -- Missing altitude: dropped.
+    { hex = "86d000", flight = "ADO000", lat = 34.15, lon = 135.41 },
+    -- Missing position: dropped.
+    { hex = "86e111", flight = "SFJ111", alt_baro = 20000 },
+    -- alt_geom fallback, moderately high: kept, second.
+    { hex = "86f222", flight = "@@@@@@@@", lat = 34.30, lon = 135.40,
+      alt_geom = 30000, track = 270 },
+} }
+local acs = Aircraft.parse(ac_body, 34.144546, 135.406136)
+eq("aircraft kept count", #acs, 2)
+eq("aircraft highest first", acs[1].callsign, "ANA123")
+check("aircraft elevation high", acs[1].altitude > 60)
+eq("aircraft no callsign kept by hex", acs[2].hex, "86f222")
+eq("aircraft label callsign", Aircraft.label(acs[1]), "ANA123")
+eq("aircraft label hex fallback", Aircraft.label(acs[2]), "86f222")
+eq("aircraft parse empty", #Aircraft.parse({}, 34.14, 135.40), 0)
+eq("aircraft parse nil body", #Aircraft.parse(nil, 34.14, 135.40), 0)
+-- Max count and ordering with many high aircraft.
+local many = { ac = {} }
+for i = 1, 8 do
+    many.ac[i] = { hex = "aa000" .. i, flight = "TST" .. i,
+        lat = 34.144546 + i * 0.01, lon = 135.406136,
+        alt_baro = 35000, track = 0 }
+end
+eq("aircraft max count",
+    #Aircraft.parse(many, 34.144546, 135.406136), 5)
+
+-- adsbdb response parsing and label enrichment.
+local meta = Aircraft.parse_adsbdb({ response = {
+    aircraft = { icao_type = "B738", registration = "JA123A" },
+    flightroute = {
+        origin = { icao_code = "RJTT", iata_code = "HND" },
+        destination = { icao_code = "RJBB", iata_code = "KIX" },
+    },
+} })
+eq("adsbdb type", meta.type, "B738")
+eq("adsbdb origin", meta.origin, "RJTT")
+acs[1].meta = meta
+eq("aircraft label enriched", Aircraft.label(acs[1]),
+    "B738 RJTT→RJBB")
+eq("adsbdb unknown", Aircraft.parse_adsbdb(
+    { response = "unknown aircraft" }), nil)
+local meta_partial = Aircraft.parse_adsbdb({ response = {
+    aircraft = { icao_type = "A320" } } })
+eq("adsbdb partial type", meta_partial.type, "A320")
+eq("adsbdb partial no route", meta_partial.origin, nil)
+eq("adsbdb url", Aircraft.adsbdb_url("86a123", "ANA123"),
+    "https://api.adsbdb.com/v0/aircraft/86a123?callsign=ANA123")
+
+-- adsbdb cache: hit, route expiry, 404 negative cache, round-trip.
+local cache = {}
+local key = Aircraft.cache_key(acs[1])
+eq("adsbdb cache key", key, "86a123|ANA123")
+local m, needs = Aircraft.cache_lookup(cache, key, 1000000)
+check("adsbdb cache miss needs fetch", m == nil and needs)
+Aircraft.cache_store(cache, key, meta, "ok", 1000000)
+m, needs = Aircraft.cache_lookup(cache, key, 1000000 + 3600)
+check("adsbdb cache hit", m ~= nil and m.origin == "RJTT"
+    and not needs)
+m, needs = Aircraft.cache_lookup(cache, key,
+    1000000 + Aircraft.ROUTE_TTL + 1)
+check("adsbdb route expired but type kept",
+    m ~= nil and m.type == "B738" and m.origin == nil and needs)
+m, needs = Aircraft.cache_lookup(cache, key,
+    1000000 + Aircraft.TYPE_TTL + 1)
+check("adsbdb type expired", m == nil and needs)
+Aircraft.cache_store(cache, "86f222|", nil, "404", 1000000)
+m, needs = Aircraft.cache_lookup(cache, "86f222|", 1000000 + 3600)
+check("adsbdb 404 negative cached", m == nil and not needs)
+m, needs = Aircraft.cache_lookup(cache, "86f222|",
+    1000000 + Aircraft.NEGATIVE_TTL + 1)
+check("adsbdb 404 expires after 24h", m == nil and needs)
+local cache2 = Aircraft.parse_cache(Aircraft.serialize_cache(cache))
+m, needs = Aircraft.cache_lookup(cache2, key, 1000000 + 3600)
+check("adsbdb cache round-trip", m ~= nil
+    and m.destination == "RJBB" and not needs)
+eq("adsbdb cache parse garbage",
+    next(Aircraft.parse_cache("not a cache")), nil)
+
+-- Bright satellites: TLE group parsing excludes the ISS.
+local tle_group = table.concat({
+    "ISS (ZARYA)",
+    "1 25544U 98067A   26350.50000000  .00016717  00000-0  10270-3 0  9000",
+    "2 25544  51.6400 208.9163 0006703  69.9862  25.2906 15.49560532    10",
+    "HST",
+    "1 20580U 90037B   26350.50000000  .00000874  00000-0  39805-4 0  9001",
+    "2 20580  28.4700 100.0000 0003000  40.0000  80.0000 15.09000000    20",
+}, "\n")
+local sats = Satellites.parse_group(tle_group)
+eq("satellite group count (ISS excluded)", #sats, 1)
+eq("satellite name", sats[1].name, "HST")
+eq("satellite norad", sats[1].norad, 20580)
+eq("satellite group empty", #Satellites.parse_group(""), 0)
+-- Daytime (Sun up): nothing is drawn.
+eq("satellites hidden in daytime",
+    #Satellites.visible(sats, 1797292800, 34.14, 135.40, 10,
+        { x = 1, y = 0, z = 0 }), 0)
 
 if failures > 0 then
     print(string.format("%d failure(s)", failures))

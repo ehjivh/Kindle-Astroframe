@@ -40,9 +40,11 @@ local ISS = require("astroframe_iss")
 local Battery = require("astroframe_battery")
 local SwitchBot = require("astroframe_switchbot")
 local GCal = require("astroframe_gcal")
+local Aircraft = require("astroframe_aircraft")
+local Satellites = require("astroframe_satellites")
 
 local Screen = Device.screen
-local VERSION = "0.34.1"
+local VERSION = "0.35.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -64,6 +66,8 @@ local DEFAULTS = {
     switchbot = false, -- SwitchBot meter temperature (opt-in)
     star_labels = true, -- constellation / star / planet names on the chart
     star_lines = true, -- constellation lines on the chart
+    star_aircraft = false, -- adsb.fi aircraft layer on the chart (opt-in)
+    star_satellites = true, -- bright satellites (CelesTrak visual)
     photo_dir = nil, -- nil = Photos.default_dir()
 }
 
@@ -744,6 +748,8 @@ function Frame:_schedule_minute_tick()
         if not self.settings:get("ultra_low_power") then
             self:_switchbot_tick()
             self:_gcal_tick()
+            self:_aircraft_tick()
+            self:_satellite_tick()
         end
         if (self.settings:get("ultra_low_power")
             or self:_power_mode() == "battery")
@@ -764,6 +770,129 @@ function Frame:_schedule_minute_tick()
         end
         self:_schedule_minute_tick()
     end)
+end
+
+-- Star chart layers (aircraft / bright satellites). Fetching
+-- happens here (minute tick / screen entry), never while painting,
+-- only while the chart is actually on screen, and never in ultra
+-- low power mode.
+function Frame:_star_layer_visible()
+    if self.screen_id == "starchart" then
+        return (self._star_page or 1) == 1
+    end
+    return self.screen_id == "home"
+        and self.settings:get("home_content") == "star"
+end
+
+function Frame:_aircraft_tick()
+    if not self.settings:get("star_aircraft")
+        or self.settings:get("ultra_low_power")
+        or not self:_star_layer_visible() then
+        return
+    end
+    local profile = self:_profile()
+    local now = os.time()
+    if self._aircraft_profile == profile.id
+        and self._aircraft_attempt_at
+        and now - self._aircraft_attempt_at
+            < Aircraft.POLL_INTERVAL then
+        return
+    end
+    self._aircraft_attempt_at = now
+    self._aircraft_profile = profile.id
+    local list = Aircraft.fetch(profile.lat, profile.lon, VERSION)
+    if not list then
+        -- Keep the previous list; the freshness note marks it.
+        self._aircraft_stale = true
+        return
+    end
+    self._aircraft_stale = false
+    self._aircraft_fetched_at = now
+    -- adsbdb enrichment: cached entries apply to every drawn
+    -- aircraft; at most 2 fresh lookups per fetch.
+    local dir = DataStorage:getSettingsDir()
+    if not self._adsbdb_cache then
+        self._adsbdb_cache = Aircraft.load_cache(dir)
+    end
+    local lookups = 0
+    local cache_dirty = false
+    for _, ac in ipairs(list) do
+        local key = Aircraft.cache_key(ac)
+        local meta, needs_fetch =
+            Aircraft.cache_lookup(self._adsbdb_cache, key, now)
+        ac.meta = meta
+        if needs_fetch and key
+            and lookups < Aircraft.ADSBDB_MAX_PER_FETCH then
+            lookups = lookups + 1
+            local fresh, code = Aircraft.fetch_meta(ac, VERSION)
+            if fresh then
+                ac.meta = fresh
+                Aircraft.cache_store(self._adsbdb_cache, key,
+                    fresh, "ok", now)
+                cache_dirty = true
+            elseif code == 404 then
+                Aircraft.cache_store(self._adsbdb_cache, key,
+                    nil, "404", now)
+                cache_dirty = true
+            end
+            -- Other failures are not cached; the callsign-only
+            -- label stays.
+        end
+    end
+    if cache_dirty then
+        Aircraft.save_cache(dir, self._adsbdb_cache)
+    end
+    self._aircraft_list = list
+end
+
+function Frame:_satellite_tick()
+    if not self.settings:get("star_satellites")
+        or self.settings:get("ultra_low_power")
+        or not self:_star_layer_visible() then
+        return
+    end
+    local now = os.time()
+    if self._satellite_checked_at
+        and now - self._satellite_checked_at < 3600 then
+        return
+    end
+    self._satellite_checked_at = now
+    self._satellite_entries = Satellites.refresh(
+        DataStorage:getSettingsDir(), VERSION, true)
+end
+
+-- Currently visible bright satellites (memoised for a minute;
+-- reads only the TLE cache, never the network).
+function Frame:_visible_satellites()
+    if not self.settings:get("star_satellites") then
+        return {}
+    end
+    local profile = self:_profile()
+    local now = os.time()
+    if self._satellite_visible
+        and self._satellite_visible_profile == profile.id
+        and now - (self._satellite_visible_at or 0) < 60 then
+        return self._satellite_visible
+    end
+    if not self._satellite_entries then
+        self._satellite_entries = Satellites.load_cached(
+            DataStorage:getSettingsDir())
+    end
+    local jd = Astronomy.jd_from_unix(now)
+    local sun = Astronomy.sun_position(jd)
+    local sun_h = Astronomy.equatorial_to_horizontal(
+        sun.ra, sun.dec, jd, profile.lat, profile.lon)
+    local ra, dec = math.rad(sun.ra), math.rad(sun.dec)
+    local visible = Satellites.visible(self._satellite_entries,
+        now, profile.lat, profile.lon, sun_h.altitude, {
+            x = math.cos(dec) * math.cos(ra),
+            y = math.cos(dec) * math.sin(ra),
+            z = math.sin(dec),
+        })
+    self._satellite_visible = visible
+    self._satellite_visible_at = now
+    self._satellite_visible_profile = profile.id
+    return visible
 end
 
 function Frame:_schedule_photo_tick()
@@ -797,6 +926,10 @@ function Frame:show_screen(id, manual)
     self.screen_id = id
     self._cal_day = nil
     if id == "settings" then self._settings_page = 1 end
+    if id == "starchart" or id == "home" then
+        self:_aircraft_tick()
+        self:_satellite_tick()
+    end
     if manual ~= false then
         -- A manual switch holds the screen for 30 minutes before
         -- automatic switching resumes (SPEC 4.7).
@@ -2818,6 +2951,59 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
             end
         end
     end
+    -- Bright satellites, then aircraft (top layer). Both are
+    -- positioned by altitude/azimuth on the same projection.
+    local function project_altaz(altitude, azimuth)
+        local r = (90 - math.max(altitude, 0)) / 90 * radius
+        local az = math.rad(azimuth)
+        return cx - r * math.sin(az), cy - r * math.cos(az)
+    end
+    for _, sat in ipairs(self:_visible_satellites()) do
+        local x, y = project_altaz(sat.altitude, sat.azimuth)
+        local d = math.max(6, math.floor(9 * L.scale))
+        -- Hollow diamond marker.
+        line(x, y - d, x + d, y, T.fg)
+        line(x + d, y, x, y + d, T.fg)
+        line(x, y + d, x - d, y, T.fg)
+        line(x - d, y, x, y - d, T.fg)
+        bb:paintRect(math.floor(x) - 1, math.floor(y) - 1, 3, 3, T.fg)
+        if show_labels then
+            draw_text(bb, sat.name, x + d + 6, y - 8,
+                math.floor(14 * L.scale), false, T.fg)
+        end
+    end
+    if self.settings:get("star_aircraft") and self._aircraft_list then
+        for _, ac in ipairs(self._aircraft_list) do
+            local x, y = project_altaz(ac.altitude, ac.azimuth)
+            -- Chevron pointing along the track. Chart axes: east
+            -- is left, north is up, so the screen vector for a
+            -- heading is (-sin, -cos).
+            local track = math.rad(ac.track or ac.azimuth)
+            local vx, vy = -math.sin(track), -math.cos(track)
+            local px2, py2 = -vy, vx
+            local len = math.max(9, math.floor(13 * L.scale))
+            local wing = math.max(6, math.floor(9 * L.scale))
+            local tip_x, tip_y = x + vx * len, y + vy * len
+            line(tip_x, tip_y,
+                x - vx * wing + px2 * wing,
+                y - vy * wing + py2 * wing, T.fg)
+            line(tip_x, tip_y,
+                x - vx * wing - px2 * wing,
+                y - vy * wing - py2 * wing, T.fg)
+            line(x - vx * wing, y - vy * wing, tip_x, tip_y, T.fg)
+            if show_labels then
+                draw_text(bb, Aircraft.label(ac), x + 12, y - 8,
+                    math.floor(14 * L.scale), true, T.fg)
+            end
+        end
+        if self._aircraft_fetched_at then
+            draw_text(bb,
+                "AC " .. os.date("%H:%M", self._aircraft_fetched_at)
+                    .. (self._aircraft_stale and " 前回値" or ""),
+                cx - radius, cy + radius + math.floor(14 * L.scale),
+                math.floor(13 * L.scale), false, T.sub)
+        end
+    end
 
 end
 
@@ -3455,6 +3641,10 @@ function Frame:_settings_rows(page)
               value = onoff(st:get("star_labels")) },
             { id = "star_lines", label = "星図の星座線",
               value = onoff(st:get("star_lines")) },
+            { id = "star_aircraft", label = "星図の飛行機",
+              value = onoff(st:get("star_aircraft")) },
+            { id = "star_satellites", label = "星図の人工衛星",
+              value = onoff(st:get("star_satellites")) },
             { id = "switchbot", label = "SwitchBot気温",
               value = onoff(st:get("switchbot")) },
             { id = "switchbot_graph", indent = true, label = "気温履歴グラフ",
@@ -4000,7 +4190,8 @@ function Frame:_paint_settings(bb, L)
         bb:paintRect(sl.margin + indent_px, y + sl.row_h - 2,
             sl.row_w - indent_px, 2, T.line)
     end
-    local nav_y = sl.top + 11 * sl.row_h + math.floor(16 * L.scale)
+    local nav_y = sl.top + #rows * sl.row_h
+        + math.floor(16 * L.scale)
     draw_text_fit(bb, page == 1 and "次のページ ›"
             or "次のページ（ヘルプ） ›",
         sl.margin + sl.row_w / 2, nav_y,
@@ -4064,7 +4255,7 @@ function Frame:_paint_help(bb, L, sl)
             { "　右下「天体情報」で季節別チートシート。", false },
             { "天気：気象庁の予報・週間予報・警報注意報。", false },
             { "星図「今の空」：天頂中心、北が上、東が左。", false },
-            { "　文字と星座線は右側の行タップで切替。", false },
+            { "　文字・星座線・飛行機・人工衛星は設定で切替。", false },
             { "星図2ページ目「黄道図」：日の入30分後と", false },
             { "　日の出30分前の空を太陽の方位を中心に描く。", false },
             { "星図3ページ目「太陽系」：惑星の現在位置。", false },
@@ -4092,8 +4283,8 @@ function Frame:_paint_help(bb, L, sl)
             { "30分ごとに全面リフレッシュし残像を防ぐ。", false },
             { "", false },
             { "データと精度", true },
-            { "外部取得は気象庁の天気・警報、ISS軌道", false },
-            { "　要素（CelesTrak）、更新確認のみ。", false },
+            { "外部取得は気象庁、軌道要素（CelesTrak）、", false },
+            { "　更新確認。飛行機ON時のみadsb.fi／adsbdb。", false },
             { "取得失敗時は前回値と取得時刻を表示する。", false },
             { "天文計算は観望支援用の精度（月約0.3度、", false },
             { "　惑星約0.1度、出没は数分程度）。", false },
@@ -4157,7 +4348,7 @@ function Frame:_tap_settings(x, y, L)
     local page = self._settings_page or 1
     local nav_y = page == 3
         and (L.content_h - math.floor(84 * L.scale))
-        or (sl.top + 11 * sl.row_h)
+        or (sl.top + #self:_settings_rows(page) * sl.row_h)
     local nav_x0 = page == 3 and (L.w / 2) or sl.margin
     local nav_x1 = page == 3 and (L.w - sl.margin)
         or (sl.margin + sl.row_w)
@@ -4454,6 +4645,8 @@ function AstroFrame:_info_text()
         "・恒星座標の補完: HYG Database v4.1（CC BY-SA 4.0）",
         "・天文計算: Astro_Observing_MCP移植"
             .. "（Meeus低精度式、JPL近似ケプラー要素）",
+        "・ISS・人工衛星の軌道要素: CelesTrak",
+        "・飛行機（星図レイヤーON時）: adsb.fi / adsbdb.com",
         "精度は観望支援用（月約0.3度、惑星約0.1度、出没は数分程度）。",
     }, "\n")
 end
