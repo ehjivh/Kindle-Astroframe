@@ -51,12 +51,13 @@ function screen:shot(path) self.shot_path = path return true end
 function screen:getWidth() return self._w end
 function screen:getHeight() return self._h end
 function screen:getRotationMode() return self._rotation end
+screen._lw, screen._lh = 1448, 1072 -- landscape panel size
 function screen:setRotationMode(mode)
     self._rotation = mode
     if mode == 1 or mode == 3 then
-        self._w, self._h = 1448, 1072
+        self._w, self._h = self._lw, self._lh
     else
-        self._w, self._h = 1072, 1448
+        self._w, self._h = self._lh, self._lw
     end
 end
 
@@ -240,7 +241,7 @@ frame:onTap({ pos = { x = math.floor(1448 * 6.5 / 8), y = L.content_h + 10 } })
 check("settings screen opened", frame.screen_id == "settings")
 local info = frame:_device_info()
 check("device info has astroframe version",
-    info[1].label == "astroframe" and info[1].value == "v0.35.1")
+    info[1].label == "astroframe" and info[1].value == "v0.36.0")
 check("device info has koreader version",
     info[2].label == "KOReader" and info[2].value == "v2026.07.1")
 frame:paintTo(bb, 0, 0)
@@ -258,7 +259,7 @@ frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 3 + 10 } })
 check("power mode mains", plugin.settings:get("power_mode") == "mains"
     and plugin_share.keepalive == true)
 -- Settings page 2 holds clock/star toggles; nav row switches pages.
-frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 11 + 20 } })
+frame:onTap({ pos = { x = 400, y = sl.top + sl.row_h * 12 + 20 } })
 check("settings page 2", frame._settings_page == 2)
 frame:paintTo(bb, 0, 0)
 check("paint settings page 2", frame.last_paint_error == nil)
@@ -448,6 +449,54 @@ check("diagonal swipe screenshot",
 screen.shot_path = nil
 frame:onTwoFingerTap({})
 check("two finger tap screenshot", screen.shot_path ~= nil)
+
+-- Light mode on a Kindle Basic class panel (800x600): auto
+-- detection, font factor, every screen paints, settings toggle.
+check("light auto off on pw3 panel", frame:_light_mode() == false)
+screen._lw, screen._lh = 800, 600
+screen:setRotationMode(1)
+check("screen is 800x600", screen:getWidth() == 800
+    and screen:getHeight() == 600)
+local bl = frame:_layout()
+check("light auto on basic panel", bl.light == true)
+check("basic font factor restores text size",
+    bl.font_factor > 1.7 and bl.font_factor <= 1.8)
+for _, id in ipairs({ "home", "calendar", "clock", "astro",
+    "weather", "starchart", "settings" }) do
+    frame:show_screen(id)
+    frame:paintTo(bb, 0, 0)
+    check("paint basic " .. id, frame.last_paint_error == nil)
+end
+frame:show_screen("settings")
+local bsl = frame:_settings_layout(bl)
+frame:onTap({ pos = { x = 200,
+    y = bsl.top + bsl.row_h * 12 + 10 } })
+check("basic settings page 2", frame._settings_page == 2)
+frame:paintTo(bb, 0, 0)
+check("paint basic settings page 2", frame.last_paint_error == nil)
+frame:onTap({ pos = { x = 200,
+    y = bsl.top + bsl.row_h * 12 + 10 } })
+check("basic settings help", frame._settings_page == 3)
+frame:paintTo(bb, 0, 0)
+check("paint basic help", frame.last_paint_error == nil)
+frame:onTap({ pos = { x = 700, y = 520 } })
+check("basic settings page 1", frame._settings_page == 1)
+-- Light mode row (10th of page 1) cycles auto -> on -> off.
+frame:onTap({ pos = { x = 200, y = bsl.top + bsl.row_h * 9 + 5 } })
+check("light mode on", plugin.settings:get("light_mode") == "on")
+frame:onTap({ pos = { x = 200, y = bsl.top + bsl.row_h * 9 + 5 } })
+check("light mode off", plugin.settings:get("light_mode") == "off"
+    and frame:_light_mode() == false)
+frame:onTap({ pos = { x = 200, y = bsl.top + bsl.row_h * 9 + 5 } })
+check("light mode back to auto",
+    plugin.settings:get("light_mode") == "auto"
+    and frame:_light_mode() == true)
+screen._lw, screen._lh = 1448, 1072
+screen:setRotationMode(1)
+frame:show_screen("home")
+frame:paintTo(bb, 0, 0)
+check("paint pw3 again", frame.last_paint_error == nil
+    and frame:_layout().font_factor == 1)
 
 -- Tap close button (8th of 8): confirmation dialog first.
 frame:onTap({ pos = { x = math.floor(1448 * 7.5 / 8), y = L.content_h + 10 } })

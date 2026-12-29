@@ -448,6 +448,34 @@ eq("satellites hidden in daytime",
     #Satellites.visible(sats, 1797292800, 34.14, 135.40, 10,
         { x = 1, y = 0, z = 0 }), 0)
 
+-- Light mode: device detection, DPI estimate, font factor.
+eq("estimate_dpi basic 800x600", Logic.estimate_dpi(800, 600), 167)
+eq("estimate_dpi basic portrait", Logic.estimate_dpi(600, 800), 167)
+eq("estimate_dpi pw3", Logic.estimate_dpi(1448, 1072), 300)
+eq("is_low_res basic", Logic.is_low_res(800, 600, "KindleBasic2"), true)
+eq("is_low_res pw3", Logic.is_low_res(1448, 1072, "KindlePaperWhite3"), false)
+eq("is_low_res basic model name",
+    Logic.is_low_res(1448, 1072, "KindleBasic"), true)
+eq("is_low_res nil model", Logic.is_low_res(800, 600, nil), true)
+eq("light auto basic", Logic.light_mode("auto", 800, 600, nil), true)
+eq("light auto pw3", Logic.light_mode("auto", 1448, 1072, nil), false)
+eq("light on pw3", Logic.light_mode("on", 1448, 1072, nil), true)
+eq("light off basic", Logic.light_mode("off", 800, 600, nil), false)
+eq("light unknown setting is auto",
+    Logic.light_mode(nil, 800, 600, nil), true)
+eq("font_factor pw3 300ppi", Logic.font_factor(300), 1)
+eq("font_factor above 300ppi", Logic.font_factor(400), 1)
+check("font_factor basic 167ppi",
+    math.abs(Logic.font_factor(167) - 300 / 167) < 0.001)
+eq("font_factor capped", Logic.font_factor(100), 1.8)
+eq("font_factor nil dpi", Logic.font_factor(nil), 1)
+eq("font_factor zero dpi", Logic.font_factor(0), 1)
+-- Physical text size on the Basic: layout scale x font factor
+-- restores the nominal point size (within a few percent).
+local basic_scale = math.min(800 / 1448, 600 / 1072)
+check("basic physical text size restored",
+    math.abs(basic_scale * Logic.font_factor(167) - 1) < 0.02)
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)

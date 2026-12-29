@@ -391,4 +391,57 @@ function Logic.season_for_month(month)
     return "winter"
 end
 
+-- Low-resolution / low-DPI devices (e.g. Kindle Basic 7th gen,
+-- 800x600 at 167 ppi) need a light mode: the layout is scaled by
+-- pixel ratio from the 1448x1072 reference panel, but font sizes
+-- are points that KOReader converts through the panel DPI, so text
+-- shrinks twice. These helpers are pure so they can be unit-tested.
+
+-- Estimate panel DPI from the long edge when the device does not
+-- report it. 800x600-class panels are 167 ppi; the PW3 reference
+-- panel (1448x1072) is 300 ppi.
+function Logic.estimate_dpi(width, height)
+    local long = math.max(width or 0, height or 0)
+    if long <= 1000 then return 167 end
+    if long <= 1200 then return 212 end
+    return 300
+end
+
+-- Is this a low-resolution device that should default to light
+-- mode? Resolution is the primary signal; a "Basic" model name
+-- (Kindle Basic line) also counts even if dimensions are odd.
+function Logic.is_low_res(width, height, model)
+    if math.max(width or 0, height or 0) < 1000 then
+        return true
+    end
+    if type(model) == "string"
+        and model:lower():find("basic", 1, true) then
+        return true
+    end
+    return false
+end
+
+-- Resolve the light-mode setting ("auto" / "on" / "off") against
+-- the device. Unknown values behave as "auto".
+function Logic.light_mode(setting, width, height, model)
+    if setting == "on" then return true end
+    if setting == "off" then return false end
+    return Logic.is_low_res(width, height, model)
+end
+
+-- Multiplier applied to font point sizes on top of the layout
+-- pixel scale. Callers pass size * layout_scale; multiplying by
+-- 300/dpi restores the physical text size of the 300 ppi
+-- reference panel (800x600/167ppi: 0.55 * 300/167 = 0.99 of the
+-- nominal point size). Capped at 1.8 so dense screens (settings
+-- rows, tables) cannot overflow on very low DPI panels, and
+-- floored at 1 so 300 ppi and above render exactly as before.
+function Logic.font_factor(dpi)
+    if not dpi or dpi <= 0 then return 1 end
+    local factor = 300 / dpi
+    if factor < 1 then return 1 end
+    if factor > 1.8 then return 1.8 end
+    return factor
+end
+
 return Logic

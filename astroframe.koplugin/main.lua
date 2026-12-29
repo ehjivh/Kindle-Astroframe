@@ -44,7 +44,7 @@ local Aircraft = require("astroframe_aircraft")
 local Satellites = require("astroframe_satellites")
 
 local Screen = Device.screen
-local VERSION = "0.35.1"
+local VERSION = "0.36.0"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -59,6 +59,7 @@ local DEFAULTS = {
     auto_switch = true, -- time-of-day default screen (SPEC 4.7)
     night_dim = true, -- dim the frontlight 23:00-06:00
     ultra_low_power = false, -- 15-min updates, dim light, sleep allowed
+    light_mode = "auto", -- "auto" (low-res device), "on" or "off"
     clock_analog = false,
     gcal = false,
     gcal_recurring = true,
@@ -124,8 +125,22 @@ end
 
 local default_fg = Blitbuffer.COLOR_BLACK
 
+-- Font point-size multiplier for low-DPI panels, set by
+-- Frame:_layout from Logic.font_factor. Callers pass
+-- size * layout_scale (pixel ratio); without this factor the
+-- point size is converted through the panel DPI a second time
+-- and text on an 800x600/167ppi Kindle Basic renders at about
+-- half the physical size of the 300ppi reference panel. On the
+-- PW3 the factor is 1 and rendering is unchanged.
+local font_factor = 1
+
+local function face_for(bold, size)
+    return Font:getFace(bold and "tfont" or "cfont",
+        math.max(6, math.floor(size * font_factor + 0.5)))
+end
+
 local function draw_text(bb, text, x, y, size, bold, color)
-    local face = Font:getFace(bold and "tfont" or "cfont", size)
+    local face = face_for(bold, size)
     local w = TextWidget:new{
         text = text,
         face = face,
@@ -138,7 +153,7 @@ local function draw_text(bb, text, x, y, size, bold, color)
 end
 
 local function draw_text_centered(bb, text, cx, y, size, bold, color)
-    local face = Font:getFace(bold and "tfont" or "cfont", size)
+    local face = face_for(bold, size)
     local w = TextWidget:new{
         text = text,
         face = face,
@@ -167,7 +182,7 @@ end
 local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
     local dimen
     while size > 8 do
-        local face = Font:getFace(bold and "tfont" or "cfont", size)
+        local face = face_for(bold, size)
         local w = TextWidget:new{
             text = text, face = face,
             fgcolor = color or default_fg,
@@ -185,7 +200,7 @@ local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
 end
 
 local function text_width(text, size, bold)
-    local face = Font:getFace(bold and "tfont" or "cfont", size)
+    local face = face_for(bold, size)
     local w = TextWidget:new{ text = text, face = face }
     local dimen = w:getSize()
     if w.free then w:free() end
@@ -376,15 +391,43 @@ function Frame:init()
     self:_schedule_rtc_wake()
 end
 
+-- Panel DPI: ask the screen/device first, fall back to a
+-- resolution-based estimate (800x600 class = 167 ppi).
+function Frame:_dpi(w, h)
+    local dpi = nil
+    if Screen.getDPI then
+        local ok, v = pcall(function() return Screen:getDPI() end)
+        if ok then dpi = tonumber(v) end
+    end
+    dpi = dpi or tonumber(Screen.dpi) or tonumber(Device.dpi)
+    if not dpi or dpi <= 0 then
+        dpi = Logic.estimate_dpi(w, h)
+    end
+    return dpi
+end
+
+function Frame:_light_mode(w, h)
+    w = w or Screen:getWidth()
+    h = h or Screen:getHeight()
+    return Logic.light_mode(self.settings:get("light_mode"),
+        w, h, Device.model)
+end
+
 -- Layout metrics, scaled from the 1448x1072 reference panel.
+-- Position scale is the pixel ratio; font sizes additionally get
+-- the DPI factor (see font_factor above) so physical text size
+-- matches the reference panel on low-DPI devices.
 function Frame:_layout()
     local w, h = Screen:getWidth(), Screen:getHeight()
     local scale = math.min(w / 1448, h / 1072)
     local bar_h = math.floor(64 * scale)
+    font_factor = Logic.font_factor(self:_dpi(w, h))
     return {
         w = w, h = h, scale = scale,
         bar_h = bar_h,
         content_h = h - bar_h,
+        light = self:_light_mode(w, h),
+        font_factor = font_factor,
     }
 end
 
@@ -757,11 +800,26 @@ function Frame:_schedule_minute_tick()
             self:_schedule_minute_tick()
             return
         end
+        -- Light mode (low-resolution device): redraw every
+        -- 5 minutes instead of every minute. Fetch ticks above
+        -- keep their own intervals; only painting (and the
+        -- time-of-day switch) slows down, so the clock display
+        -- can lag the minute boundary by up to 5 minutes.
+        local light = self:_light_mode()
+        if light
+            and not self.settings:get("ultra_low_power")
+            and self:_power_mode() ~= "battery"
+            and os.date("*t").min % 5 ~= 0 then
+            self:_schedule_minute_tick()
+            return
+        end
         self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
-        -- every 30 minutes clears residual images on the e-ink panel.
+        -- every 30 minutes clears residual images on the e-ink
+        -- panel (every 60 minutes in light mode, i.e. every
+        -- 12 five-minute redraws).
         self._minute_count = (self._minute_count or 0) + 1
-        if self._minute_count % 30 == 0 then
+        if self._minute_count % (light and 12 or 30) == 0 then
             UIManager:setDirty(self, "full")
         elseif self.screen_id == "home" or self.screen_id == "clock"
             or self.screen_id == "calendar" or self.screen_id == "astro"
@@ -787,6 +845,7 @@ end
 function Frame:_aircraft_tick(from_entry)
     if not self.settings:get("star_aircraft")
         or self.settings:get("ultra_low_power")
+        or self:_light_mode()
         or not self:_star_layer_visible() then
         return
     end
@@ -872,6 +931,7 @@ end
 function Frame:_satellite_tick()
     if not self.settings:get("star_satellites")
         or self.settings:get("ultra_low_power")
+        or self:_light_mode()
         or not self:_star_layer_visible() then
         return
     end
@@ -895,7 +955,8 @@ end
 -- Currently visible bright satellites (memoised for a minute;
 -- reads only the TLE cache, never the network).
 function Frame:_visible_satellites()
-    if not self.settings:get("star_satellites") then
+    if not self.settings:get("star_satellites")
+        or self:_light_mode() then
         return {}
     end
     local profile = self:_profile()
@@ -1269,6 +1330,80 @@ function Frame:_free_photo_widget()
     self.photo_widget_h = nil
 end
 
+
+-- Light mode photo cache: decoding and scaling a full-size JPEG
+-- on every photo change is the slowest part of the home screen on
+-- a low-end device, so the cover-cropped result is rendered once
+-- at display size and stored as PNG under the settings folder.
+-- Any failure falls back to the normal decode path.
+function Frame:_photo_cache_path(w, h)
+    local path = self.current_photo
+    local size = 0
+    local f = io.open(path, "rb")
+    if f then
+        size = f:seek("end") or 0
+        f:close()
+    end
+    local hash = 5381
+    for i = 1, #path do
+        hash = (hash * 33 + path:byte(i)) % 4294967296
+    end
+    local dir = DataStorage:getSettingsDir()
+        .. "/astroframe_photo_cache"
+    return string.format("%s/%08x_%d_%dx%d.png",
+        dir, hash, size, w, h), dir
+end
+
+function Frame:_photo_cache_file(w, h)
+    local cache_path, dir = self:_photo_cache_path(w, h)
+    local f = io.open(cache_path, "rb")
+    if f then
+        local size = f:seek("end") or 0
+        f:close()
+        if size > 0 then return cache_path end
+    end
+    self._photo_cache_failed = self._photo_cache_failed or {}
+    if self._photo_cache_failed[cache_path] then
+        return nil
+    end
+    local ok = pcall(function()
+        os.execute('mkdir -p "' .. dir .. '"')
+        local probe = ImageWidget:new{ file = self.current_photo }
+        local orig = probe.getOriginalSize and probe:getOriginalSize()
+        if probe.free then probe:free() end
+        assert(orig and orig.w and orig.h and orig.w > 0
+            and orig.h > 0)
+        local scale = math.max(w / orig.w, h / orig.h)
+        local widget = ImageWidget:new{
+            file = self.current_photo,
+            scale_factor = scale,
+        }
+        local dimen = widget:getSize()
+        local bb = Blitbuffer.new(w, h, Blitbuffer.TYPE_BB8)
+        bb:paintRect(0, 0, w, h, Blitbuffer.COLOR_BLACK)
+        widget:paintTo(bb, math.floor((w - dimen.w) / 2),
+            math.floor((h - dimen.h) / 2))
+        if widget.free then widget:free() end
+        local written = bb:writePNG(cache_path)
+        if bb.free then bb:free() end
+        assert(written ~= false)
+    end)
+    if not ok then
+        self._photo_cache_failed[cache_path] = true
+        logger.warn("astroframe: photo cache failed",
+            self.current_photo)
+        return nil
+    end
+    local f2 = io.open(cache_path, "rb")
+    if f2 then
+        local size = f2:seek("end") or 0
+        f2:close()
+        if size > 0 then return cache_path end
+    end
+    self._photo_cache_failed[cache_path] = true
+    return nil
+end
+
 -- Paint the current photo into the given rect, cropped to fill (cover).
 -- Returns false when there is no usable photo.
 function Frame:_paint_photo(bb, x, y, w, h)
@@ -1279,7 +1414,16 @@ function Frame:_paint_photo(bb, x, y, w, h)
     if self.photo_widget_path ~= self.current_photo
         or self.photo_widget_w ~= w or self.photo_widget_h ~= h then
         self:_free_photo_widget()
+        local cache_file = self:_light_mode()
+            and self:_photo_cache_file(w, h) or nil
         local ok, widget = pcall(function()
+            if cache_file then
+                -- Already display-sized and cover-cropped.
+                return ImageWidget:new{
+                    file = cache_file,
+                    scale_factor = 1,
+                }
+            end
             local probe = ImageWidget:new{ file = self.current_photo }
             local orig = probe.getOriginalSize and probe:getOriginalSize()
             if probe.free then probe:free() end
@@ -2814,9 +2958,13 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         local az = math.rad(h.azimuth)
         return cx - r * math.sin(az), cy - r * math.cos(az), h.altitude
     end
+    -- Light mode draws lines with 2px steps and much coarser
+    -- grid dots; constellation lines themselves are kept.
+    local line_step = L.light and 2 or 1
+    local dot_gap = L.light and 22 or 7
     local function line(x1, y1, x2, y2, color)
         local steps = math.max(1, math.floor(math.max(
-            math.abs(x2 - x1), math.abs(y2 - y1))))
+            math.abs(x2 - x1), math.abs(y2 - y1)) / line_step))
         for i = 0, steps do
             local t = i / steps
             bb:paintRect(math.floor(x1 + (x2 - x1) * t),
@@ -2826,7 +2974,8 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     -- Grid lines are fine dotted lines (2px dots every ~7px),
     -- matching how the lower altitude ring rendered.
     local function circle(rr, color)
-        local steps = math.max(24, math.floor(2 * math.pi * rr / 7))
+        local steps = math.max(24,
+            math.floor(2 * math.pi * rr / dot_gap))
         for i = 0, steps - 1 do
             local a = 2 * math.pi * i / steps
             bb:paintRect(cx + math.floor(rr * math.cos(a)),
@@ -2835,7 +2984,7 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     end
     local function dotted_line(x1, y1, x2, y2, color)
         local dist = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
-        local steps = math.max(1, math.floor(dist / 7))
+        local steps = math.max(1, math.floor(dist / dot_gap))
         for i = 0, steps do
             local t = i / steps
             bb:paintRect(math.floor(x1 + (x2 - x1) * t),
@@ -2852,8 +3001,9 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     circle(math.floor(radius * 2 / 3), T.line)
     circle(math.floor(radius / 3), T.line)
     -- Horizon: darker, solid, thicker.
-    for i = 0, 720 do
-        local a = math.rad(i / 2)
+    local horizon_steps = L.light and 180 or 720
+    for i = 0, horizon_steps do
+        local a = math.rad(i * 360 / horizon_steps)
         bb:paintRect(cx + math.floor(radius * math.cos(a)) - 1,
             cy + math.floor(radius * math.sin(a)) - 1, 4, 4, T.fg)
     end
@@ -3003,7 +3153,8 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
                 math.floor(14 * L.scale), false, T.fg)
         end
     end
-    if self.settings:get("star_aircraft") and self._aircraft_list then
+    if self.settings:get("star_aircraft") and self._aircraft_list
+        and not L.light then
         for _, ac in ipairs(self._aircraft_list) do
             local x, y = project_altaz(ac.altitude, ac.azimuth)
             -- Chevron pointing along the track. Chart axes: east
@@ -3673,9 +3824,11 @@ function Frame:_settings_rows(page)
             { id = "star_lines", label = "星図の星座線",
               value = onoff(st:get("star_lines")) },
             { id = "star_aircraft", label = "星図の飛行機",
-              value = onoff(st:get("star_aircraft")) },
+              value = onoff(st:get("star_aircraft"))
+                  .. (self:_light_mode() and "（軽量中停止）" or "") },
             { id = "star_satellites", label = "星図の人工衛星",
-              value = onoff(st:get("star_satellites")) },
+              value = onoff(st:get("star_satellites"))
+                  .. (self:_light_mode() and "（軽量中停止）" or "") },
             { id = "switchbot", label = "SwitchBot気温",
               value = onoff(st:get("switchbot")) },
             { id = "switchbot_graph", indent = true, label = "気温履歴グラフ",
@@ -3717,6 +3870,10 @@ function Frame:_settings_rows(page)
           value = st:get("night_dim") and "ON" or "OFF" },
         { id = "ultra_low_power", label = "超省電力（15分更新）",
           value = onoff(st:get("ultra_low_power")) },
+        { id = "light_mode", label = "軽量モード",
+          value = st:get("light_mode") == "on" and "ON"
+              or st:get("light_mode") == "off" and "OFF"
+              or (self:_light_mode() and "自動（ON）" or "自動（OFF）") },
         { id = "update", label = "アップデート確認",
           value = "現在 v" .. VERSION },
         { id = "autostart", label = "KOReader起動時に自動で開く",
@@ -4311,8 +4468,11 @@ function Frame:_paint_help(bb, L, sl)
             { "　KUALの「Start KOReader (no framework)」", false },
             { "　で起動した場合のみ本当にスリープし、", false },
             { "　15分ごとに起床して描き直す。", false },
-            { "30分ごとに全面リフレッシュし残像を防ぐ。", false },
-            { "", false },
+            { "軽量モード：低解像度端末で自動ON（設定で", false },
+            { "　変更可）。画面更新は5分ごとで、時計も", false },
+            { "　最大5分遅れる。星図の飛行機・人工衛星は", false },
+            { "　取得しない。全面リフレッシュは60分ごと", false },
+            { "　（通常は30分ごと）で残像を防ぐ。", false },
             { "データと精度", true },
             { "外部取得は気象庁、軌道要素（CelesTrak）、", false },
             { "　更新確認。飛行機ON時のみadsb.fi／adsbdb。", false },
@@ -4330,10 +4490,10 @@ function Frame:_paint_help(bb, L, sl)
         for _, line in ipairs(column) do
             if line[1] ~= "" then
                 draw_text(bb, line[1], x, y,
-                    math.floor((line[2] and 19 or 16) * L.scale),
+                    math.floor((line[2] and 18 or 15) * L.scale),
                     line[2], line[2] and T.fg or T.sub)
             end
-            y = y + math.floor((line[2] and 48 or 40) * L.scale)
+            y = y + math.floor((line[2] and 42 or 34) * L.scale)
         end
     end
     local nav_y = L.content_h - math.floor(64 * L.scale)
@@ -4446,6 +4606,10 @@ function Frame:_tap_settings(x, y, L)
             end
             st:set("switchbot_home_id", nxt)
         end
+    elseif id == "light_mode" then
+        local cur = st:get("light_mode")
+        st:set("light_mode", cur == "auto" and "on"
+            or cur == "on" and "off" or "auto")
     elseif id == "update" then
         self:_check_update()
     elseif id == "theme" then
