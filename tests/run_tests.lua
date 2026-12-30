@@ -491,6 +491,42 @@ eq("wifi connected", Logic.wifi_connected(
     "1: lo\n inet 127.0.0.1/8\n2: wlan0\n inet 192.168.0.5/24"), true)
 eq("wifi loopback only", Logic.wifi_connected(" inet 127.0.0.1/8"), false)
 eq("wifi empty", Logic.wifi_connected(""), false)
+eq("transition refresh light", Logic.transition_refresh(true), "ui")
+eq("transition refresh normal", Logic.transition_refresh(false), "full")
+eq("weather due no cache",
+    Logic.weather_refresh_due(nil, true, 1000, 1800), true)
+eq("weather due profile mismatch",
+    Logic.weather_refresh_due(1000, false, 1001, 1800), true)
+eq("weather not due fresh",
+    Logic.weather_refresh_due(1000, true, 2000, 1800), false)
+eq("weather due stale",
+    Logic.weather_refresh_due(1000, true, 2800, 1800), true)
+eq("iss due no cache", Logic.iss_refresh_due(nil, true, 1000), true)
+eq("iss due profile mismatch",
+    Logic.iss_refresh_due(1000, false, 1001), true)
+eq("iss not due fresh", Logic.iss_refresh_due(1000, true, 2000), false)
+eq("iss due stale", Logic.iss_refresh_due(1000, true, 4600), true)
+eq("photo cache use", Logic.photo_cache_action(true, false, false), "use")
+eq("photo cache fallback",
+    Logic.photo_cache_action(false, true, false), "fallback")
+eq("photo cache wait", Logic.photo_cache_action(false, false, true), "wait")
+eq("photo cache generate",
+    Logic.photo_cache_action(false, false, false), "generate")
+
+-- Horizontal projector must match equatorial_to_horizontal.
+do
+    local jd = Astronomy.jd_from_unix(1767000000)
+    local project = Astronomy.horizontal_projector(jd, 34.17, 135.21)
+    for _, star in ipairs({ { 80, 20 }, { 200, -30 }, { 350, 60 } }) do
+        local alt, az = project(star[1], star[2])
+        local h = Astronomy.equatorial_to_horizontal(
+            star[1], star[2], jd, 34.17, 135.21)
+        check("projector alt " .. star[1],
+            math.abs(alt - h.altitude) < 1e-9)
+        check("projector az " .. star[1],
+            math.abs(az - h.azimuth) < 1e-9)
+    end
+end
 eq("wifi nil", Logic.wifi_connected(nil), false)
 
 if failures > 0 then

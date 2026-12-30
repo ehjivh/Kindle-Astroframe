@@ -287,6 +287,26 @@ function Astronomy.equatorial_to_horizontal(ra_deg, dec_deg, jd, lat, lon)
     return { altitude = alt, azimuth = norm360(az) }
 end
 
+-- Horizontal-coordinate projector for a fixed time and place:
+-- LST and latitude trig are computed once instead of per star
+-- (the star chart projects ~800 stars per paint). Same math as
+-- equatorial_to_horizontal.
+function Astronomy.horizontal_projector(jd, lat, lon)
+    local lst = Astronomy.lst(jd, lon)
+    local sin_lat, cos_lat = sinD(lat), cosD(lat)
+    return function(ra_deg, dec_deg)
+        local ha = norm180(lst - ra_deg)
+        local alt = math.deg(math.asin(
+            sinD(dec_deg) * sin_lat
+            + cosD(dec_deg) * cos_lat * cosD(ha)))
+        local az = math.deg(atan2(
+            sinD(ha),
+            cosD(ha) * sin_lat
+            - math.tan(math.rad(dec_deg)) * cos_lat)) + 180.0
+        return alt, norm360(az)
+    end
+end
+
 function Astronomy.azimuth_name_ja(az)
     local names = { "北", "北北東", "北東", "東北東", "東", "東南東", "南東", "南南東",
                     "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西" }

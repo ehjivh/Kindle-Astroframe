@@ -545,6 +545,44 @@ function Logic.photo_interval(setting, light)
 end
 
 
+-- Screen-transition refresh type: a flashing "full" refresh is
+-- the slowest part of a screen switch on a Basic, so light mode
+-- transitions use the partial "ui" refresh (the periodic
+-- burn-in full refresh still runs). Other devices keep "full".
+function Logic.transition_refresh(light)
+    return light and "ui" or "full"
+end
+
+-- Is the cached weather due for a refresh? Painting never
+-- fetches: when this is true the caller schedules the load
+-- after the paint and redraws with the result. A profile
+-- mismatch (location changed in settings) is always due.
+function Logic.weather_refresh_due(loaded_at, profile_match,
+        now, interval)
+    if not profile_match or not loaded_at then return true end
+    return now - loaded_at >= interval
+end
+
+-- What to do about the light-mode photo cache at paint time:
+-- "use" an existing cache file, "wait" while generation is
+-- already scheduled, "generate" it after the paint (the paint
+-- shows a placeholder meanwhile), or "fallback" to decoding
+-- the original when generation failed before.
+function Logic.photo_cache_action(exists, failed, pending)
+    if exists then return "use" end
+    if failed then return "fallback" end
+    if pending then return "wait" end
+    return "generate"
+end
+
+-- Is the cached ISS pass prediction due for recomputation?
+-- The 36-hour scan (and possible TLE fetch) never runs while
+-- painting; callers schedule it after the paint.
+function Logic.iss_refresh_due(computed_at, profile_match, now)
+    if not profile_match or not computed_at then return true end
+    return now - computed_at >= 3600
+end
+
 -- True when `ip -4 addr show` output has a non-loopback IPv4
 -- address (the first inet line is usually lo/127.0.0.1).
 function Logic.wifi_connected(ip_output)

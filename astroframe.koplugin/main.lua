@@ -52,7 +52,7 @@ local PREVENT_SCREENSAVER =
 local function set_prevent_screensaver(on)
     os.execute(PREVENT_SCREENSAVER .. (on and "1" or "0"))
 end
-local VERSION = "0.36.1"
+local VERSION = "0.36.2"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -185,30 +185,42 @@ if Blitbuffer.Color8 then
     if ok and c then DARKER_GRAY = c end
 end
 
+-- Measured text sizes, cached: settings rows and the button
+-- bar measure the same labels on every paint, and TextWidget
+-- creation+measurement is a visible cost on a Basic. The cache
+-- is keyed by text, size, weight and the DPI font factor, and
+-- cleared wholesale when it grows past a bound.
+local text_width_cache = {}
+local text_width_cache_count = 0
+local function text_width(text, size, bold)
+    local key = text .. "\0" .. size .. "\0"
+        .. (bold and "b" or "r") .. "\0" .. font_factor
+    local cached = text_width_cache[key]
+    if cached then return cached end
+    local w = make_text_widget(text, size, bold)
+    local dimen = w:getSize()
+    if w.free then w:free() end
+    if text_width_cache_count >= 512 then
+        text_width_cache = {}
+        text_width_cache_count = 0
+    end
+    text_width_cache[key] = dimen
+    text_width_cache_count = text_width_cache_count + 1
+    return dimen
+end
+
 -- Draw text shrunk until it fits max_w. Font sizes are points and the
 -- panel renders them roughly 1.7x larger in pixels, so nominal sizes
 -- from a pixel layout overflow; measuring is the only safe way.
 local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
-    local dimen
-    while size > 8 do
-        local w = make_text_widget(text, size, bold, color)
-        dimen = w:getSize()
-        if dimen.w <= max_w then
-            return paint_text_widget(bb, w,
-                math.floor(cx - dimen.w / 2), y)
-        end
-        if w.free then w:free() end
+    -- Pick the size from cached measurements first so only one
+    -- TextWidget is created (the one that is painted).
+    while size > 8 and text_width(text, size, bold).w > max_w do
         size = math.floor(size * 0.9)
     end
     return draw_text_centered(bb, text, cx, y, size, bold, color)
 end
 
-local function text_width(text, size, bold)
-    local w = make_text_widget(text, size, bold)
-    local dimen = w:getSize()
-    if w.free then w:free() end
-    return dimen
-end
 
 local function shell_output(cmd)
     local ok, out = pcall(function()
@@ -766,14 +778,34 @@ end
 -- Per-minute maintenance: battery log, sleep-inhibit refresh,
 -- Wi-Fi check/reconnect, charge-state sync and fetch ticks.
 -- Each fetch tick keeps its own interval guard.
+function Frame:_wifi_check()
+    self._wifi_ok = Logic.wifi_connected(
+        shell_output("ip -4 addr show"))
+    self._wifi_check_at = os.time()
+end
+
+-- One deferred Wi-Fi check for the first paint, before the
+-- maintenance tick has run.
+function Frame:_schedule_wifi_check()
+    if self._wifi_check_pending or self.closed then return end
+    self._wifi_check_pending = true
+    self:_schedule(0.1, function()
+        self._wifi_check_pending = false
+        self:_wifi_check()
+        if not self._wifi_ok then
+            self:_wifi_reconnect(false)
+        end
+        UIManager:setDirty(self,
+            Logic.transition_refresh(self:_light_mode()))
+    end)
+end
+
 function Frame:_maintenance_tick()
     self:_battery_log_sample()
     if self._keep_awake and Device:isKindle() then
         set_prevent_screensaver(true)
     end
-    self._wifi_ok = Logic.wifi_connected(
-        shell_output("ip -4 addr show"))
-    self._wifi_check_at = os.time()
+    self:_wifi_check()
     if not self._wifi_ok then
         self:_wifi_reconnect(false)
     end
@@ -1037,7 +1069,11 @@ function Frame:show_screen(id, manual)
         self._hold_until = os.time() + 1800
     end
     self.settings:set("screen", id)
-    UIManager:setDirty(self, "full")
+    -- Light mode: a flashing full refresh dominates the switch
+    -- time on a Basic; use the partial refresh for transitions
+    -- (the periodic burn-in full refresh still runs).
+    UIManager:setDirty(self,
+        Logic.transition_refresh(self:_light_mode()))
 end
 
 function Frame:onTap(ges)
@@ -1363,14 +1399,24 @@ function Frame:_photo_cache_path(w, h)
         dir, hash, size, w, h), dir
 end
 
-function Frame:_photo_cache_file(w, h)
-    local cache_path, dir = self:_photo_cache_path(w, h)
+-- Existing cache file for the current photo at this size, or
+-- nil. Never generates: generation decodes and scales the
+-- full-size original and must not block a screen transition.
+function Frame:_photo_cache_existing(w, h)
+    local cache_path = self:_photo_cache_path(w, h)
     local f = io.open(cache_path, "rb")
     if f then
         local size = f:seek("end") or 0
         f:close()
         if size > 0 then return cache_path end
     end
+    return nil, cache_path
+end
+
+function Frame:_photo_cache_file(w, h)
+    local existing, cache_path = self:_photo_cache_existing(w, h)
+    if existing then return existing end
+    local _, dir = self:_photo_cache_path(w, h)
     self._photo_cache_failed = self._photo_cache_failed or {}
     if self._photo_cache_failed[cache_path] then
         return nil
@@ -1413,6 +1459,20 @@ function Frame:_photo_cache_file(w, h)
     return nil
 end
 
+-- Generate the light-mode photo cache after the paint that
+-- needed it (that paint shows a black placeholder), then
+-- redraw so the photo appears. One generation at a time.
+function Frame:_schedule_photo_cache(w, h, cache_path)
+    if self._photo_cache_pending or self.closed then return end
+    self._photo_cache_pending = cache_path
+    self:_schedule(0.1, function()
+        self._photo_cache_pending = nil
+        self:_photo_cache_file(w, h)
+        UIManager:setDirty(self,
+            Logic.transition_refresh(self:_light_mode()))
+    end)
+end
+
 -- Paint the current photo into the given rect, cropped to fill (cover).
 -- Returns false when there is no usable photo.
 function Frame:_paint_photo(bb, x, y, w, h)
@@ -1423,8 +1483,27 @@ function Frame:_paint_photo(bb, x, y, w, h)
     if self.photo_widget_path ~= self.current_photo
         or self.photo_widget_w ~= w or self.photo_widget_h ~= h then
         self:_free_photo_widget()
-        local cache_file = self:_light_mode()
-            and self:_photo_cache_file(w, h) or nil
+        local cache_file = nil
+        if self:_light_mode() then
+            local existing, cache_path =
+                self:_photo_cache_existing(w, h)
+            local failed = self._photo_cache_failed
+                and self._photo_cache_failed[cache_path]
+            local action = Logic.photo_cache_action(
+                existing ~= nil, failed,
+                self._photo_cache_pending == cache_path)
+            if action == "use" then
+                cache_file = existing
+            elseif action == "generate" or action == "wait" then
+                -- Placeholder first (black rect painted above);
+                -- generation runs after this paint and redraws.
+                if action == "generate" then
+                    self:_schedule_photo_cache(w, h, cache_path)
+                end
+                return true
+            end
+            -- "fallback": decode the original below.
+        end
         local ok, widget = pcall(function()
             if cache_file then
                 -- Already display-sized and cover-cropped.
@@ -1534,29 +1613,111 @@ function Frame:_astro_data()
     return data
 end
 
--- Weather, loaded lazily and refreshed when the cache is stale.
--- Fetching is synchronous and can block for a few seconds; it only
--- happens on first use and then at the JMA cache intervals.
+-- Solar term + lunisolar date for a day, memoised per JST
+-- date. Astronomy.lunisolar scans ~19 new moons with
+-- bisection (thousands of Moon/Sun positions) and solar_term
+-- bisects the next crossing; running both on every astro-tab
+-- paint was the tab's main cost on a Basic. The values only
+-- change at the day boundary, so a per-date cache is exact.
+-- jd_noon is the JD of local noon of the date in question.
+function Frame:_daily_term_lunar(date_key, jd_noon)
+    self._term_lunar_cache = self._term_lunar_cache or {}
+    local cached = self._term_lunar_cache[date_key]
+    if cached then return cached end
+    local entry = {
+        term = Astronomy.solar_term(jd_noon),
+        lunar = Astronomy.lunisolar(jd_noon),
+    }
+    -- Keep only a few dates (today, calendar browsing).
+    local count = 0
+    for _ in pairs(self._term_lunar_cache) do count = count + 1 end
+    if count >= 8 then self._term_lunar_cache = {} end
+    self._term_lunar_cache[date_key] = entry
+    return entry
+end
+
+-- Planet table rows for the astro tab, memoised per minute
+-- and location (altitudes move ~0.25 deg per minute; the tab
+-- redraws at most every minute, every 10 in light mode).
+function Frame:_planet_rows(profile, now)
+    local key = profile.id .. "-" .. math.floor(now / 60)
+    if self._planet_rows_key == key then
+        return self._planet_rows_cache
+    end
+    local jd = Astronomy.jd_from_unix(now)
+    local rows = {}
+    for _, planet_key in ipairs(Astronomy.planet_keys()) do
+        local pos = Astronomy.planet_position(planet_key, jd)
+        local h = Astronomy.equatorial_to_horizontal(
+            pos.ra, pos.dec, jd, profile.lat, profile.lon)
+        rows[#rows + 1] = {
+            name = pos.name_ja,
+            magnitude = pos.magnitude,
+            altitude = h.altitude,
+            azimuth_name = Astronomy.azimuth_name_ja(h.azimuth),
+        }
+    end
+    self._planet_rows_key = key
+    self._planet_rows_cache = rows
+    return rows
+end
+
+-- Weather for painting: cache only, never fetched or parsed
+-- while painting. A synchronous JMA fetch (two HTTPS requests
+-- plus JSON decoding) inside the home paint made the
+-- settings-to-home transition stall for seconds whenever the
+-- cache was stale or the location had just been changed in
+-- settings. When a refresh is due it is scheduled after the
+-- paint and the screen redraws with the result; until then the
+-- previous data for the same location (or no weather line for
+-- a new location) is shown.
 function Frame:_weather_data()
     local profile = self:_profile()
     local now = os.time()
     local light = self:_light_mode()
-    if self._weather and self._weather_profile == profile.id
-        and now - (self._weather_loaded_at or 0)
-            < Weather.WARNING_INTERVAL * (light and 2 or 1) then
-        return self._weather
+    local interval = Weather.WARNING_INTERVAL * (light and 2 or 1)
+    local profile_match = self._weather_profile == profile.id
+    if Logic.weather_refresh_due(self._weather_loaded_at,
+            profile_match, now, interval) then
+        self:_schedule_weather_refresh()
     end
+    if not profile_match then return nil end
+    return self._weather or nil
+end
+
+function Frame:_schedule_weather_refresh()
+    if self._weather_refresh_pending or self.closed then return end
+    self._weather_refresh_pending = true
+    self:_schedule(0.1, function()
+        self._weather_refresh_pending = false
+        self:_refresh_weather()
+        -- Re-run the warning/auto-switch check with fresh data,
+        -- then redraw whatever is on screen.
+        self:_phase5_tick()
+        UIManager:setDirty(self,
+            Logic.transition_refresh(self:_light_mode()))
+    end)
+end
+
+function Frame:_refresh_weather()
+    local profile = self:_profile()
+    local light = self:_light_mode()
     local ok, data = pcall(Weather.load,
         DataStorage:getSettingsDir(), profile, false, light)
+    -- Record the attempt even on failure so a dead network is
+    -- retried at the cache interval, not on every paint.
+    self._weather_loaded_at = os.time()
     if ok and data then
         self._weather = data
         self._weather_profile = profile.id
-        self._weather_loaded_at = now
-    elseif not self._weather then
+    elseif self._weather_profile ~= profile.id then
+        -- No data for the new location yet; do not show the
+        -- previous location's weather.
         self._weather = false
-        self._weather_loaded_at = now
+        self._weather_profile = profile.id
     end
-    return self._weather or nil
+    -- Same-location failure keeps the previous data (stale is
+    -- shown with its age, as before).
 end
 
 local function jd_time(jd)
@@ -1735,17 +1896,14 @@ function Frame:_paint_home(bb, L)
         and capacity and capacity < 95 and not charging then
         notices[#notices + 1] = paint_icon_no_power
     end
-    local now_ts = os.time()
-    -- Painting must not fork a shell on a Basic: in light mode
-    -- the 5-minute maintenance tick owns the Wi-Fi check.
-    local wifi_stale = L.light and 600 or 60
-    if not self._wifi_check_at
-        or now_ts - self._wifi_check_at >= wifi_stale then
-        self._wifi_check_at = now_ts
-        self._wifi_ok = Logic.wifi_connected(
-            shell_output("ip -4 addr show"))
+    -- Painting never forks a shell: the maintenance tick owns
+    -- the Wi-Fi check. Before its first run, schedule one check
+    -- after the paint instead of blocking the transition; until
+    -- then no icon is shown (unknown is not "disconnected").
+    if self._wifi_check_at == nil then
+        self:_schedule_wifi_check()
     end
-    if not self._wifi_ok then
+    if self._wifi_ok == false then
         notices[#notices + 1] = paint_icon_no_wifi
     end
     self._wifi_icon_rect = nil
@@ -2113,15 +2271,22 @@ function Frame:_paint_calendar_day(bb, L)
     ly = row(lx, ly, lw, "南中", string.format("%s（高度%.0f°）",
         jd_time(moon.transit and moon.transit.jd),
         moon.transit and moon.transit.altitude or 0))
-    local ls = Astronomy.lunisolar(Astronomy.jd_from_unix(noon))
+    local noon_t = os.date("*t", noon)
+    local daily = self:_daily_term_lunar(
+        string.format("%04d-%02d-%02d",
+            noon_t.year, noon_t.month, noon_t.day),
+        Astronomy.jd_from_unix(noon))
+    local ls = daily.lunar
     if ls then
         ly = row(lx, ly, lw, "旧暦", string.format("%s%d月%d日",
             ls.leap and "閏" or "", ls.month, ls.day))
     end
-    local term_today = Astronomy.solar_term(
-        Astronomy.jd_from_unix(noon))
-    local term_yesterday = Astronomy.solar_term(
-        Astronomy.jd_from_unix(noon - 86400))
+    local term_today = daily.term
+    local yest_t = os.date("*t", noon - 86400)
+    local term_yesterday = self:_daily_term_lunar(
+        string.format("%04d-%02d-%02d",
+            yest_t.year, yest_t.month, yest_t.day),
+        Astronomy.jd_from_unix(noon - 86400)).term
     if term_today.current ~= term_yesterday.current then
         ly = row(lx, ly, lw, "二十四節気", term_today.current)
     end
@@ -2420,13 +2585,39 @@ end
 -- Next visible ISS pass (sunlit, observer in twilight or darker,
 -- max altitude >= 10 deg) within 36 hours. TLE from CelesTrak,
 -- cached 12 hours; no TLE means no prediction is shown.
-function Frame:_iss_pass()
+-- Cached ISS pass for painting: never fetches the TLE and
+-- never runs the 36-hour scan while painting (that scan plus a
+-- possible HTTPS fetch stalled the astro tab on a Basic).
+-- Returns the pass (or nil) and whether a recomputation is
+-- pending; the computation is scheduled after the paint and
+-- the screen redraws with the result.
+function Frame:_iss_pass_cached()
     local profile = self:_profile()
     local now = os.time()
-    if self._iss_cache and self._iss_profile == profile.id
-        and now - (self._iss_at or 0) < 3600 then
-        return self._iss_cache
+    local profile_match = self._iss_profile == profile.id
+    local due = Logic.iss_refresh_due(
+        self._iss_at, profile_match, now)
+    if due then
+        self:_schedule_iss_compute()
     end
+    if not profile_match then return nil, true end
+    return self._iss_cache or nil, due
+end
+
+function Frame:_schedule_iss_compute()
+    if self._iss_pending or self.closed then return end
+    self._iss_pending = true
+    self:_schedule(0.1, function()
+        self._iss_pending = false
+        self:_compute_iss_pass()
+        UIManager:setDirty(self,
+            Logic.transition_refresh(self:_light_mode()))
+    end)
+end
+
+function Frame:_compute_iss_pass()
+    local profile = self:_profile()
+    local now = os.time()
     local dir = DataStorage:getSettingsDir()
     local tle_path = dir .. "/astroframe_iss.tle"
     local meta_path = dir .. "/astroframe_iss.time"
@@ -2624,12 +2815,18 @@ function Frame:_paint_astro(bb, L)
     ly = row(margin, ly, "天文薄明", string.format("%s - %s",
         jd_time(data.sun.astronomical_dawn),
         jd_time(data.sun.astronomical_dusk)))
-    local term = Astronomy.solar_term(jd)
+    local noon = os.time{ year = now_t.year, month = now_t.month,
+        day = now_t.day, hour = 12, min = 0, sec = 0 }
+    local daily = self:_daily_term_lunar(
+        string.format("%04d-%02d-%02d",
+            now_t.year, now_t.month, now_t.day),
+        Astronomy.jd_from_unix(noon))
+    local term = daily.term
     ly = row(margin, ly, "二十四節気", string.format("%s（次 %s %s）",
         term.current, term.next_name,
         term.next_jd and os.date("%m/%d",
             Astronomy.jd_to_unix(term.next_jd)) or "--"))
-    local lunar = Astronomy.lunisolar(jd)
+    local lunar = daily.lunar
     ly = row(margin, ly, "旧暦", lunar and string.format("%s%d月%d日",
         lunar.leap and "閏" or "", lunar.month, lunar.day) or "不明")
 
@@ -2654,19 +2851,16 @@ function Frame:_paint_astro(bb, L)
     ry = ry + math.floor(38 * L.scale)
     bb:paintRect(rx, ry, col_w - math.floor(24 * L.scale), 2, T.line)
     ry = ry + math.floor(14 * L.scale)
-    for _, key in ipairs(Astronomy.planet_keys()) do
-        local pos = Astronomy.planet_position(key, jd)
-        local h = Astronomy.equatorial_to_horizontal(
-            pos.ra, pos.dec, jd, profile.lat, profile.lon)
-        local up = h.altitude > 0
+    for _, planet in ipairs(self:_planet_rows(profile, now)) do
+        local up = planet.altitude > 0
         local color = up and T.fg or T.sub
         local size = math.floor(20 * L.scale)
-        draw_text(bb, pos.name_ja, rx, ry, size, up, color)
-        cell_right(string.format("%.1f等", pos.magnitude),
+        draw_text(bb, planet.name, rx, ry, size, up, color)
+        cell_right(string.format("%.1f等", planet.magnitude),
             col_mag, ry, size, false, color)
-        cell_right(string.format("%.0f°", h.altitude),
+        cell_right(string.format("%.0f°", planet.altitude),
             col_alt, ry, size, false, color)
-        draw_text(bb, Astronomy.azimuth_name_ja(h.azimuth),
+        draw_text(bb, planet.azimuth_name,
             col_az, ry, size, false, color)
         ry = ry + math.floor(46 * L.scale)
     end
@@ -2674,8 +2868,11 @@ function Frame:_paint_astro(bb, L)
     draw_text(bb, "高度が負の惑星は地平線下", rx, ry,
         math.floor(16 * L.scale), false, T.sub)
     ry = ry + math.floor(48 * L.scale)
-    local iss_pass = self:_iss_pass()
-    if iss_pass then
+    local iss_pass, iss_pending = self:_iss_pass_cached()
+    if iss_pending and not iss_pass then
+        draw_text(bb, "ISS 計算中…", rx, ry,
+            math.floor(17 * L.scale), false, T.sub)
+    elseif iss_pass then
         draw_text(bb, string.format(
             "ISS %s %s〜%s 最大高度%.0f°",
             os.date("%m/%d", iss_pass.start),
@@ -2723,13 +2920,16 @@ end
 -- Simple vector weather icon drawn from the JMA weather code:
 -- sun (1xx), cloud (2xx), rain (3xx), snow (4xx), combinations for
 -- codes like 101/313. fg/bg let it sit on white or black panels.
-local function paint_weather_icon(bb, cx, cy, r, code, fg, bg)
+local function paint_weather_icon(bb, cx, cy, r, code, fg, bg, light)
     code = code or ""
     local first, second = code:sub(1, 1), code:sub(2, 2)
+    -- Light mode paints discs in 2px rows: nine icons of
+    -- per-row paintRect calls add up on a Basic.
+    local row_step = light and 2 or 1
     local function disc(x, y, rr, color)
-        for dy = -rr, rr do
+        for dy = -rr, rr, row_step do
             local half = math.floor(math.sqrt(math.max(0, rr * rr - dy * dy)))
-            bb:paintRect(x - half, y + dy, half * 2, 1, color)
+            bb:paintRect(x - half, y + dy, half * 2, row_step, color)
         end
     end
     local function sun(x, y, rr)
@@ -2842,7 +3042,7 @@ function Frame:_paint_weather(bb, L)
         draw_text(bb, label, margin, y, math.floor(24 * L.scale), true)
         paint_weather_icon(bb, margin + math.floor(120 * L.scale),
             y + math.floor(22 * L.scale), math.floor(30 * L.scale),
-            day.code, T.fg, T.bg)
+            day.code, T.fg, T.bg, L.light)
         local text = day.weather or Weather.code_label(day.code)
         draw_text_fit(bb, text, L.w / 2 + math.floor(80 * L.scale), y,
             L.w - margin * 2 - math.floor(160 * L.scale),
@@ -2892,7 +3092,7 @@ function Frame:_paint_weather(bb, L)
                 math.floor(15 * L.scale), false, T.sub)
             paint_weather_icon(bb, cx, y + math.floor(108 * L.scale),
                 math.floor(26 * L.scale), day.code,
-                T.fg, T.bg)
+                T.fg, T.bg, L.light)
             draw_text_fit(bb, Weather.code_label(day.code), cx,
                 y + math.floor(148 * L.scale), col_w - 8,
                 math.floor(15 * L.scale))
@@ -2959,13 +3159,14 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     local show_labels = self.settings:get("star_labels")
     local show_lines = self.settings:get("star_lines")
 
+    local to_horizontal = Astronomy.horizontal_projector(
+        jd, profile.lat, profile.lon)
     local function project(ra, dec)
-        local h = Astronomy.equatorial_to_horizontal(
-            ra, dec, jd, profile.lat, profile.lon)
-        if h.altitude < -2 then return nil end
-        local r = (90 - math.max(h.altitude, 0)) / 90 * radius
-        local az = math.rad(h.azimuth)
-        return cx - r * math.sin(az), cy - r * math.cos(az), h.altitude
+        local altitude, azimuth = to_horizontal(ra, dec)
+        if altitude < -2 then return nil end
+        local r = (90 - math.max(altitude, 0)) / 90 * radius
+        local az = math.rad(azimuth)
+        return cx - r * math.sin(az), cy - r * math.cos(az), altitude
     end
     -- Light mode draws lines with 2px steps and much coarser
     -- grid dots; constellation lines themselves are kept.
@@ -3027,29 +3228,50 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         cy - math.floor(17 * L.scale),
         math.floor(20 * L.scale), true, T.fg)
 
-    local projected = {}
-    for i, star in ipairs(StarData.stars) do
-        local x, y, alt = project(star[1], star[2])
-        if x then
-            projected[i] = { x = x, y = y, alt = alt, mag = star[3] }
+    -- Projected stars, visible segments and label centroids,
+    -- memoised per minute, location and chart geometry:
+    -- projecting ~800 stars and walking 768 segments on every
+    -- tab switch was the star tab's main cost on a Basic.
+    local chart_key = string.format("%s-%d-%d-%d-%d",
+        profile.id, math.floor(os.time() / 60),
+        math.floor(cx), math.floor(cy), math.floor(radius))
+    local chart = self._star_chart_cache
+    if not chart or chart.key ~= chart_key then
+        local projected = {}
+        for i, star in ipairs(StarData.stars) do
+            local x, y, alt = project(star[1], star[2])
+            if x then
+                projected[i] = { x = x, y = y, alt = alt,
+                    mag = star[3] }
+            end
         end
+        local centroids = {}
+        local segments_xy = {}
+        for _, seg in ipairs(StarData.segments) do
+            local a, b = projected[seg[2]], projected[seg[3]]
+            if a and b then
+                segments_xy[#segments_xy + 1] =
+                    { a.x, a.y, b.x, b.y }
+                local c = centroids[seg[1]]
+                if not c then
+                    c = { x = 0, y = 0, n = 0, alt = 0 }
+                    centroids[seg[1]] = c
+                end
+                c.x = c.x + a.x + b.x
+                c.y = c.y + a.y + b.y
+                c.alt = c.alt + a.alt + b.alt
+                c.n = c.n + 2
+            end
+        end
+        chart = { key = chart_key, projected = projected,
+            centroids = centroids, segments = segments_xy }
+        self._star_chart_cache = chart
     end
-    local centroids = {}
-    for _, seg in ipairs(StarData.segments) do
-        local a, b = projected[seg[2]], projected[seg[3]]
-        if a and b then
-            if show_lines then
-                line(a.x, a.y, b.x, b.y, T.faint)
-            end
-            local c = centroids[seg[1]]
-            if not c then
-                c = { x = 0, y = 0, n = 0, alt = 0 }
-                centroids[seg[1]] = c
-            end
-            c.x = c.x + a.x + b.x
-            c.y = c.y + a.y + b.y
-            c.alt = c.alt + a.alt + b.alt
-            c.n = c.n + 2
+    local projected = chart.projected
+    local centroids = chart.centroids
+    if show_lines then
+        for _, seg in ipairs(chart.segments) do
+            line(seg[1], seg[2], seg[3], seg[4], T.faint)
         end
     end
     for _, p in pairs(projected) do
@@ -3081,7 +3303,7 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         end
     end
     -- Next visible ISS pass path
-    local iss_pass = self:_iss_pass()
+    local iss_pass = self:_iss_pass_cached()
     if iss_pass and iss_pass.path then
         local prev = nil
         for _, aa in ipairs(iss_pass.path) do
@@ -3215,10 +3437,18 @@ function Frame:_paint_ecliptic(bb, L)
     local today = os.date("*t")
     local midnight = os.time{ year = today.year, month = today.month,
         day = today.day, hour = 0, min = 0, sec = 0 }
-    local sun_today = Astronomy.sun_events(profile.lat, profile.lon,
-        Astronomy.jd_from_unix(midnight))
-    local sun_tomorrow = Astronomy.sun_events(profile.lat, profile.lon,
-        Astronomy.jd_from_unix(midnight + 86400))
+    -- Sun events are day-cached (find_crossings scans the whole
+    -- day); today comes from the shared astro cache.
+    local sun_today = self:_astro_data().sun
+    local tomorrow_key = profile.id .. "-"
+        .. os.date("%Y-%m-%d", midnight + 86400)
+    if self._sun_tomorrow_key ~= tomorrow_key then
+        self._sun_tomorrow = Astronomy.sun_events(
+            profile.lat, profile.lon,
+            Astronomy.jd_from_unix(midnight + 86400))
+        self._sun_tomorrow_key = tomorrow_key
+    end
+    local sun_tomorrow = self._sun_tomorrow
     local panels = {}
     if sun_today.sunset then
         panels[#panels + 1] = { title = "日の入30分後",
@@ -3276,22 +3506,24 @@ function Frame:_paint_ecliptic(bb, L)
             top + math.floor((header_h - rw.h) / 2), right_size, false, T.sub)
         bb:paintRect(0, top + header_h - 2, L.w, 2, T.fg)
 
+        local to_horizontal = Astronomy.horizontal_projector(
+            jd, profile.lat, profile.lon)
         local function project(ra, dec)
-            local h = Astronomy.equatorial_to_horizontal(
-                ra, dec, jd, profile.lat, profile.lon)
-            local d = (h.azimuth - center_az + 540) % 360 - 180
-            if d < -62 or d > 62 or h.altitude < -3
-                or h.altitude > 52 then
+            local altitude, azimuth = to_horizontal(ra, dec)
+            local d = (azimuth - center_az + 540) % 360 - 180
+            if d < -62 or d > 62 or altitude < -3
+                or altitude > 52 then
                 return nil
             end
             local x = plot_x + (d + 60) / 120 * plot_w
             local y = plot_y + plot_h
-                - math.max(h.altitude, 0) / 50 * plot_h
-            return x, y, h.altitude
+                - math.max(altitude, 0) / 50 * plot_h
+            return x, y, altitude
         end
+        local line_step = L.light and 3 or 1
         local function line(x1, y1, x2, y2, color, thick)
             local steps = math.max(1, math.floor(math.max(
-                math.abs(x2 - x1), math.abs(y2 - y1))))
+                math.abs(x2 - x1), math.abs(y2 - y1)) / line_step))
             for i = 0, steps do
                 local t = i / steps
                 bb:paintRect(math.floor(x1 + (x2 - x1) * t),
@@ -3367,11 +3599,13 @@ function Frame:_paint_ecliptic(bb, L)
             end
         end
         for _, p in pairs(projected) do
+            if not L.light or p.mag < 3.5 then
             local size = p.mag < 0 and 7 or p.mag < 1 and 6
                 or p.mag < 2 and 5 or p.mag < 3 and 4 or 3
             size = math.max(2, math.floor(size * L.scale))
             bb:paintRect(math.floor(p.x - size / 2),
                 math.floor(p.y - size / 2), size, size, T.fg)
+            end
         end
         if show_labels then
             for abbr, c in pairs(centroids) do
@@ -3460,7 +3694,7 @@ function Frame:_paint_solar(bb, L, embedded)
     for _, planet in ipairs(planets) do
         local pos = Astronomy.heliocentric(planet.key, jd)
         local rr = orbit_px(pos.a)
-        for i = 0, 360 do
+        for i = 0, 360, L.light and 3 or 1 do
             local a = math.rad(i)
             bb:paintRect(cx + math.floor(rr * math.cos(a)),
                 cy + math.floor(rr * math.sin(a)), 2, 2, T.line)
@@ -3494,7 +3728,7 @@ function Frame:_paint_solar(bb, L, embedded)
                     half * 2, 1, T.fg)
             end
             if planet.ring then
-                for i = 0, 360, 2 do
+                for i = 0, 360, L.light and 6 or 2 do
                     local a = math.rad(i)
                     bb:paintRect(math.floor(x + r * 1.9 * math.cos(a)),
                         math.floor(y2 + r * 0.55 * math.sin(a)),
@@ -3529,7 +3763,7 @@ function Frame:_paint_solar(bb, L, embedded)
                 half * 2, 1, T.fg)
         end
         if planet.ring then
-            for i = 0, 360, 2 do
+            for i = 0, 360, L.light and 6 or 2 do
                 local a = math.rad(i)
                 bb:paintRect(math.floor(x + r * 1.9 * math.cos(a)),
                     math.floor(y2 + r * 0.55 * math.sin(a)), 2, 2, T.fg)
