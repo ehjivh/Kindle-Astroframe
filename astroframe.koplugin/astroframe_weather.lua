@@ -242,35 +242,25 @@ local function http_get(url)
     return table.concat(chunks)
 end
 
-local function read_file(path)
-    local f = io.open(path, "r")
-    if not f then return nil end
-    local body = f:read("*a")
-    f:close()
-    return body
-end
-
-local function write_file(path, body)
-    local f = io.open(path, "w")
-    if not f then return false end
-    f:write(body)
-    f:close()
-    return true
-end
+local IO = require("astroframe_io")
+local read_file = IO.read_file
+local write_file = IO.write_file
 
 -- cache_dir: directory that survives (KOReader settings dir).
 -- Returns { forecast=..., warnings=..., fetched_at=..., stale=bool }
 -- or nil when nothing has ever been fetched.
-function Weather.load(cache_dir, profile, force)
+function Weather.load(cache_dir, profile, force, light)
     local json = require("json")
     local now = os.time()
     local result = { stale = false }
     local office = profile.jma_office or "300000"
     local specs = {
+        -- Light mode doubles both intervals (forecast 2h,
+        -- warnings 1h): synchronous fetches stall a Basic.
         { key = "forecast", url = Weather.forecast_url(office),
-          interval = Weather.FORECAST_INTERVAL },
+          interval = Weather.FORECAST_INTERVAL * (light and 2 or 1) },
         { key = "warning", url = Weather.warning_url(office),
-          interval = Weather.WARNING_INTERVAL },
+          interval = Weather.WARNING_INTERVAL * (light and 2 or 1) },
     }
     for _, spec in ipairs(specs) do
         local body_path = cache_dir .. "/astroframe_" .. spec.key

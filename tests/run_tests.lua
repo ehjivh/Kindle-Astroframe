@@ -476,6 +476,23 @@ local basic_scale = math.min(800 / 1448, 600 / 1072)
 check("basic physical text size restored",
     math.abs(basic_scale * Logic.font_factor(167) - 1) < 0.02)
 
+-- Light-mode cadence (v0.36.1)
+eq("light maintenance due 0", Logic.light_maintenance_due(0), true)
+eq("light maintenance due 5", Logic.light_maintenance_due(5), true)
+eq("light maintenance not due 3", Logic.light_maintenance_due(3), false)
+eq("light redraw clock 5", Logic.light_redraw_due(5, "clock"), true)
+eq("light redraw home 5", Logic.light_redraw_due(5, "home"), false)
+eq("light redraw home 10", Logic.light_redraw_due(10, "home"), true)
+eq("photo interval light floor", Logic.photo_interval(300, true), 900)
+eq("photo interval light keeps long", Logic.photo_interval(1800, true), 1800)
+eq("photo interval normal", Logic.photo_interval(300, false), 300)
+eq("photo interval default", Logic.photo_interval(nil, false), 600)
+eq("wifi connected", Logic.wifi_connected(
+    "1: lo\n inet 127.0.0.1/8\n2: wlan0\n inet 192.168.0.5/24"), true)
+eq("wifi loopback only", Logic.wifi_connected(" inet 127.0.0.1/8"), false)
+eq("wifi empty", Logic.wifi_connected(""), false)
+eq("wifi nil", Logic.wifi_connected(nil), false)
+
 if failures > 0 then
     print(string.format("%d failure(s)", failures))
     os.exit(1)

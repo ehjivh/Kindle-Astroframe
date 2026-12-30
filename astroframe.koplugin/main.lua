@@ -44,7 +44,15 @@ local Aircraft = require("astroframe_aircraft")
 local Satellites = require("astroframe_satellites")
 
 local Screen = Device.screen
-local VERSION = "0.36.0"
+
+-- Kindle powerd property that keeps the screensaver away.
+local PREVENT_SCREENSAVER =
+    "lipc-set-prop com.lab126.powerd preventScreenSaver "
+
+local function set_prevent_screensaver(on)
+    os.execute(PREVENT_SCREENSAVER .. (on and "1" or "0"))
+end
+local VERSION = "0.36.1"
 
 local DEFAULTS = {
     profile_id = "home",
@@ -139,30 +147,31 @@ local function face_for(bold, size)
         math.max(6, math.floor(size * font_factor + 0.5)))
 end
 
-local function draw_text(bb, text, x, y, size, bold, color)
-    local face = face_for(bold, size)
-    local w = TextWidget:new{
+local function make_text_widget(text, size, bold, color)
+    return TextWidget:new{
         text = text,
-        face = face,
+        face = face_for(bold, size),
         fgcolor = color or default_fg,
     }
+end
+
+local function paint_text_widget(bb, w, x, y)
     local dimen = w:getSize()
     w:paintTo(bb, x, y)
     if w.free then w:free() end
     return dimen
 end
 
+local function draw_text(bb, text, x, y, size, bold, color)
+    return paint_text_widget(bb,
+        make_text_widget(text, size, bold, color), x, y)
+end
+
 local function draw_text_centered(bb, text, cx, y, size, bold, color)
-    local face = face_for(bold, size)
-    local w = TextWidget:new{
-        text = text,
-        face = face,
-        fgcolor = color or default_fg,
-    }
+    local w = make_text_widget(text, size, bold, color)
     local dimen = w:getSize()
-    w:paintTo(bb, math.floor(cx - dimen.w / 2), y)
-    if w.free then w:free() end
-    return dimen
+    return paint_text_widget(bb, w,
+        math.floor(cx - dimen.w / 2), y)
 end
 
 local GRAY = Blitbuffer.COLOR_GRAY or Blitbuffer.COLOR_DARK_GRAY
@@ -182,16 +191,11 @@ end
 local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
     local dimen
     while size > 8 do
-        local face = face_for(bold, size)
-        local w = TextWidget:new{
-            text = text, face = face,
-            fgcolor = color or default_fg,
-        }
+        local w = make_text_widget(text, size, bold, color)
         dimen = w:getSize()
         if dimen.w <= max_w then
-            w:paintTo(bb, math.floor(cx - dimen.w / 2), y)
-            if w.free then w:free() end
-            return dimen
+            return paint_text_widget(bb, w,
+                math.floor(cx - dimen.w / 2), y)
         end
         if w.free then w:free() end
         size = math.floor(size * 0.9)
@@ -200,8 +204,7 @@ local function draw_text_fit(bb, text, cx, y, max_w, size, bold, color)
 end
 
 local function text_width(text, size, bold)
-    local face = face_for(bold, size)
-    local w = TextWidget:new{ text = text, face = face }
+    local w = make_text_widget(text, size, bold)
     local dimen = w:getSize()
     if w.free then w:free() end
     return dimen
@@ -519,7 +522,7 @@ function Frame:_start_keep_awake()
     -- which would crash powerd while preventScreenSaver is on.
     PluginShare.keepalive = true
     if Device:isKindle() then
-        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+        set_prevent_screensaver(true)
     end
     self._keep_awake = true
 end
@@ -566,7 +569,7 @@ function Frame:_stop_keep_awake()
         -- Still clear preventScreenSaver: a previous run may have
         -- left it set (e.g. ultra was already ON at frame open).
         if Device:isKindle() then
-            os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+            set_prevent_screensaver(false)
         end
         return
     end
@@ -574,7 +577,7 @@ function Frame:_stop_keep_awake()
     PluginShare.pause_auto_suspend = self._prev_pause_auto_suspend
     PluginShare.keepalive = self._prev_keepalive
     if Device:isKindle() then
-        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+        set_prevent_screensaver(false)
     end
 end
 
@@ -760,66 +763,71 @@ function Frame:_cancel_rtc_wake()
     self._rtc_callback = nil
 end
 
+-- Per-minute maintenance: battery log, sleep-inhibit refresh,
+-- Wi-Fi check/reconnect, charge-state sync and fetch ticks.
+-- Each fetch tick keeps its own interval guard.
+function Frame:_maintenance_tick()
+    self:_battery_log_sample()
+    if self._keep_awake and Device:isKindle() then
+        set_prevent_screensaver(true)
+    end
+    self._wifi_ok = Logic.wifi_connected(
+        shell_output("ip -4 addr show"))
+    self._wifi_check_at = os.time()
+    if not self._wifi_ok then
+        self:_wifi_reconnect(false)
+    end
+    if self.settings:get("power_mode") == "auto" then
+        local _, charging = battery_info()
+        if charging ~= self._last_charging then
+            self._last_charging = charging
+            self:_sync_keep_awake()
+            self:_schedule_rtc_wake()
+            self:_apply_screensaver()
+        end
+    end
+    if not self.settings:get("ultra_low_power") then
+        self:_switchbot_tick()
+        self:_gcal_tick()
+        self:_aircraft_tick()
+        self:_satellite_tick()
+    end
+end
+
 function Frame:_schedule_minute_tick()
     self:_schedule(Logic.seconds_to_next_minute(os.time()), function()
-        self:_battery_log_sample()
-        if self._keep_awake and Device:isKindle() then
-            os.execute(
-                "lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+        local minute = os.date("*t").min
+        local ultra = self.settings:get("ultra_low_power")
+        local light = self:_light_mode()
+        -- Light mode: the maintenance itself (shell forks for
+        -- ip/lipc) is the load on a Basic, so run it every
+        -- 5 minutes instead of every minute. Ultra-low-power
+        -- keeps its established every-minute maintenance.
+        if not light or ultra
+            or Logic.light_maintenance_due(minute) then
+            self:_maintenance_tick()
         end
-        local ip_out = shell_output("ip -4 addr show") or ""
-        self._wifi_ok = false
-        for addr in ip_out:gmatch("inet (%d+%.%d+%.%d+%.%d+)") do
-            if addr ~= "127.0.0.1" then
-                self._wifi_ok = true
-                break
-            end
-        end
-        self._wifi_check_at = os.time()
-        if not self._wifi_ok then
-            self:_wifi_reconnect(false)
-        end
-        if self.settings:get("power_mode") == "auto" then
-            local _, charging = battery_info()
-            if charging ~= self._last_charging then
-                self._last_charging = charging
-                self:_sync_keep_awake()
-                self:_schedule_rtc_wake()
-                self:_apply_screensaver()
-            end
-        end
-        if not self.settings:get("ultra_low_power") then
-            self:_switchbot_tick()
-            self:_gcal_tick()
-            self:_aircraft_tick()
-            self:_satellite_tick()
-        end
-        if (self.settings:get("ultra_low_power")
-            or self:_power_mode() == "battery")
-            and os.date("*t").min % 15 ~= 0 then
+        if (ultra or self:_power_mode() == "battery")
+            and minute % 15 ~= 0 then
             self:_schedule_minute_tick()
             return
         end
-        -- Light mode (low-resolution device): redraw every
-        -- 5 minutes instead of every minute. Fetch ticks above
-        -- keep their own intervals; only painting (and the
-        -- time-of-day switch) slows down, so the clock display
-        -- can lag the minute boundary by up to 5 minutes.
-        local light = self:_light_mode()
-        if light
-            and not self.settings:get("ultra_low_power")
+        -- Light mode redraws: clock every 5 minutes (display
+        -- can lag up to 5 minutes), other screens every 10.
+        if light and not ultra
             and self:_power_mode() ~= "battery"
-            and os.date("*t").min % 5 ~= 0 then
+            and not Logic.light_redraw_due(minute, self.screen_id) then
             self:_schedule_minute_tick()
             return
         end
         self:_phase5_tick()
         -- Burn-in / ghosting prevention: a full (flashing) refresh
         -- every 30 minutes clears residual images on the e-ink
-        -- panel (every 60 minutes in light mode, i.e. every
-        -- 12 five-minute redraws).
+        -- panel (every 60 minutes in light mode).
         self._minute_count = (self._minute_count or 0) + 1
-        if self._minute_count % (light and 12 or 30) == 0 then
+        local full_every = light and (self.screen_id == "clock"
+            and 12 or 6) or 30
+        if self._minute_count % full_every == 0 then
             UIManager:setDirty(self, "full")
         elseif self.screen_id == "home" or self.screen_id == "clock"
             or self.screen_id == "calendar" or self.screen_id == "astro"
@@ -988,7 +996,8 @@ function Frame:_visible_satellites()
 end
 
 function Frame:_schedule_photo_tick()
-    local interval = self.settings:get("photo_interval") or 600
+    local interval = Logic.photo_interval(
+        self.settings:get("photo_interval"), self:_light_mode())
     self:_schedule(interval, function()
         if not self.settings:get("ultra_low_power")
             and not self.settings:get("photo_paused")
@@ -1531,12 +1540,14 @@ end
 function Frame:_weather_data()
     local profile = self:_profile()
     local now = os.time()
+    local light = self:_light_mode()
     if self._weather and self._weather_profile == profile.id
-        and now - (self._weather_loaded_at or 0) < Weather.WARNING_INTERVAL then
+        and now - (self._weather_loaded_at or 0)
+            < Weather.WARNING_INTERVAL * (light and 2 or 1) then
         return self._weather
     end
     local ok, data = pcall(Weather.load,
-        DataStorage:getSettingsDir(), profile, false)
+        DataStorage:getSettingsDir(), profile, false, light)
     if ok and data then
         self._weather = data
         self._weather_profile = profile.id
@@ -1725,16 +1736,14 @@ function Frame:_paint_home(bb, L)
         notices[#notices + 1] = paint_icon_no_power
     end
     local now_ts = os.time()
-    if not self._wifi_check_at or now_ts - self._wifi_check_at >= 60 then
+    -- Painting must not fork a shell on a Basic: in light mode
+    -- the 5-minute maintenance tick owns the Wi-Fi check.
+    local wifi_stale = L.light and 600 or 60
+    if not self._wifi_check_at
+        or now_ts - self._wifi_check_at >= wifi_stale then
         self._wifi_check_at = now_ts
-        local ip_out = shell_output("ip -4 addr show") or ""
-        self._wifi_ok = false
-        for addr in ip_out:gmatch("inet (%d+%.%d+%.%d+%.%d+)") do
-            if addr ~= "127.0.0.1" then
-                self._wifi_ok = true
-                break
-            end
-        end
+        self._wifi_ok = Logic.wifi_connected(
+            shell_output("ip -4 addr show"))
     end
     if not self._wifi_ok then
         notices[#notices + 1] = paint_icon_no_wifi
@@ -2960,8 +2969,8 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     end
     -- Light mode draws lines with 2px steps and much coarser
     -- grid dots; constellation lines themselves are kept.
-    local line_step = L.light and 2 or 1
-    local dot_gap = L.light and 22 or 7
+    local line_step = L.light and 3 or 1
+    local dot_gap = L.light and 30 or 7
     local function line(x1, y1, x2, y2, color)
         local steps = math.max(1, math.floor(math.max(
             math.abs(x2 - x1), math.abs(y2 - y1)) / line_step))
@@ -3001,7 +3010,7 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     circle(math.floor(radius * 2 / 3), T.line)
     circle(math.floor(radius / 3), T.line)
     -- Horizon: darker, solid, thicker.
-    local horizon_steps = L.light and 180 or 720
+    local horizon_steps = L.light and 120 or 720
     for i = 0, horizon_steps do
         local a = math.rad(i * 360 / horizon_steps)
         bb:paintRect(cx + math.floor(radius * math.cos(a)) - 1,
@@ -3044,14 +3053,18 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
         end
     end
     for _, p in pairs(projected) do
+        -- Light mode paints only brighter stars; faint ones
+        -- still anchor constellation lines via `projected`.
+        if not L.light or p.mag < 3.5 then
         local size = p.mag < 0 and 7 or p.mag < 1 and 6
             or p.mag < 2 and 5 or p.mag < 3 and 4 or 3
         size = math.max(2, math.floor(size * L.scale))
         bb:paintRect(math.floor(p.x - size / 2),
             math.floor(p.y - size / 2), size, size, T.fg)
+        end
     end
     for abbr, c in pairs(centroids) do
-        if show_labels and c.n >= 4 and c.alt / c.n > 15 then
+        if show_labels and c.n >= 4 and c.alt / c.n > (L.light and 30 or 15) then
             local name = StarData.constellation_names[abbr]
             if name then
                 draw_text_fit(bb, name, c.x / c.n, c.y / c.n,
@@ -3062,7 +3075,7 @@ function Frame:_paint_star_chart(bb, L, cx, cy, radius)
     end
     for _, bright in ipairs(StarData.bright) do
         local p = projected[bright[1]]
-        if show_labels and p and p.alt > 10 and bright[3] < 1.5 then
+        if show_labels and p and p.alt > 10 and bright[3] < (L.light and 1.0 or 1.5) then
             draw_text(bb, bright[2], p.x + 8, p.y - 8,
                 math.floor(14 * L.scale), false, T.fg)
         end
@@ -4469,8 +4482,9 @@ function Frame:_paint_help(bb, L, sl)
             { "　で起動した場合のみ本当にスリープし、", false },
             { "　15分ごとに起床して描き直す。", false },
             { "軽量モード：低解像度端末で自動ON（設定で", false },
-            { "　変更可）。画面更新は5分ごとで、時計も", false },
-            { "　最大5分遅れる。星図の飛行機・人工衛星は", false },
+            { "　変更可）。画面更新は時計5分・他10分ごと", false },
+            { "　で、時計も最大5分遅れる。保守処理も", false },
+            { "　5分ごと。星図の飛行機・人工衛星は", false },
             { "　取得しない。全面リフレッシュは60分ごと", false },
             { "　（通常は30分ごと）で残像を防ぐ。", false },
             { "データと精度", true },

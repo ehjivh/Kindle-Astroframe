@@ -50,10 +50,60 @@ function Logic.cycle_screen(current, dir)
     for i, id in ipairs(Logic.SCREENS) do
         if id == current then
             local j = (i - 1 + dir) % n + 1
-            return Logic.SCREENS[j]
+            -- Light-mode cadence (v0.36.1): the minute tick itself is the
+-- load on a Basic (shell forks for ip/lipc every minute), so in
+-- light mode maintenance runs every 5 minutes and redraws every
+-- 5 minutes on the clock screen, 10 elsewhere. Ultra-low-power
+-- keeps its established every-minute maintenance; callers gate
+-- on that. Pure helpers for unit tests.
+function Logic.light_maintenance_due(minute)
+    return minute % 5 == 0
+end
+
+function Logic.light_redraw_due(minute, screen_id)
+    if screen_id == "clock" then
+        return minute % 5 == 0
+    end
+    return minute % 10 == 0
+end
+
+-- Effective photo advance interval: at least 15 minutes in
+-- light mode (each advance decodes/scales a photo and flashes).
+function Logic.photo_interval(setting, light)
+    local interval = setting or 600
+    if light and interval < 900 then return 900 end
+    return interval
+end
+
+return Logic.SCREENS[j]
         end
     end
-    return Logic.SCREENS[1]
+    -- Light-mode cadence (v0.36.1): the minute tick itself is the
+-- load on a Basic (shell forks for ip/lipc every minute), so in
+-- light mode maintenance runs every 5 minutes and redraws every
+-- 5 minutes on the clock screen, 10 elsewhere. Ultra-low-power
+-- keeps its established every-minute maintenance; callers gate
+-- on that. Pure helpers for unit tests.
+function Logic.light_maintenance_due(minute)
+    return minute % 5 == 0
+end
+
+function Logic.light_redraw_due(minute, screen_id)
+    if screen_id == "clock" then
+        return minute % 5 == 0
+    end
+    return minute % 10 == 0
+end
+
+-- Effective photo advance interval: at least 15 minutes in
+-- light mode (each advance decodes/scales a photo and flashes).
+function Logic.photo_interval(setting, light)
+    local interval = setting or 600
+    if light and interval < 900 then return 900 end
+    return interval
+end
+
+return Logic.SCREENS[1]
 end
 
 -- Compare dotted version strings ("0.11.0", "v0.12.0").
@@ -426,7 +476,32 @@ end
 function Logic.light_mode(setting, width, height, model)
     if setting == "on" then return true end
     if setting == "off" then return false end
-    return Logic.is_low_res(width, height, model)
+    -- Light-mode cadence (v0.36.1): the minute tick itself is the
+-- load on a Basic (shell forks for ip/lipc every minute), so in
+-- light mode maintenance runs every 5 minutes and redraws every
+-- 5 minutes on the clock screen, 10 elsewhere. Ultra-low-power
+-- keeps its established every-minute maintenance; callers gate
+-- on that. Pure helpers for unit tests.
+function Logic.light_maintenance_due(minute)
+    return minute % 5 == 0
+end
+
+function Logic.light_redraw_due(minute, screen_id)
+    if screen_id == "clock" then
+        return minute % 5 == 0
+    end
+    return minute % 10 == 0
+end
+
+-- Effective photo advance interval: at least 15 minutes in
+-- light mode (each advance decodes/scales a photo and flashes).
+function Logic.photo_interval(setting, light)
+    local interval = setting or 600
+    if light and interval < 900 then return 900 end
+    return interval
+end
+
+return Logic.is_low_res(width, height, model)
 end
 
 -- Multiplier applied to font point sizes on top of the layout
@@ -442,6 +517,42 @@ function Logic.font_factor(dpi)
     if factor < 1 then return 1 end
     if factor > 1.8 then return 1.8 end
     return factor
+end
+
+-- Light-mode cadence (v0.36.1): the minute tick itself is the
+-- load on a Basic (shell forks for ip/lipc every minute), so in
+-- light mode maintenance runs every 5 minutes and redraws every
+-- 5 minutes on the clock screen, 10 elsewhere. Ultra-low-power
+-- keeps its established every-minute maintenance; callers gate
+-- on that. Pure helpers for unit tests.
+function Logic.light_maintenance_due(minute)
+    return minute % 5 == 0
+end
+
+function Logic.light_redraw_due(minute, screen_id)
+    if screen_id == "clock" then
+        return minute % 5 == 0
+    end
+    return minute % 10 == 0
+end
+
+-- Effective photo advance interval: at least 15 minutes in
+-- light mode (each advance decodes/scales a photo and flashes).
+function Logic.photo_interval(setting, light)
+    local interval = setting or 600
+    if light and interval < 900 then return 900 end
+    return interval
+end
+
+
+-- True when `ip -4 addr show` output has a non-loopback IPv4
+-- address (the first inet line is usually lo/127.0.0.1).
+function Logic.wifi_connected(ip_output)
+    for addr in (ip_output or ""):gmatch(
+        "inet (%d+%.%d+%.%d+%.%d+)") do
+        if addr ~= "127.0.0.1" then return true end
+    end
+    return false
 end
 
 return Logic

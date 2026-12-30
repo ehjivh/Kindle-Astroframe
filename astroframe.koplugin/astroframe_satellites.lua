@@ -95,21 +95,9 @@ end
 -- the ISS TLE cache)
 --------------------------------------------------------------------------
 
-local function read_file(path)
-    local f = io.open(path, "r")
-    if not f then return nil end
-    local body = f:read("*a")
-    f:close()
-    return body
-end
-
-local function write_file(path, body)
-    local f = io.open(path, "w")
-    if not f then return false end
-    f:write(body)
-    f:close()
-    return true
-end
+local IO = require("astroframe_io")
+local read_file = IO.read_file
+local write_file = IO.write_file
 
 -- Cached entries only; never touches the network. Used by the
 -- paint path.
